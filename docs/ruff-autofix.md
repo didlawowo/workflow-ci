@@ -56,8 +56,8 @@ commit would carry no checks and the pull request would wait forever. Commit mod
 refuses `github.token` and requires a bot or GitHub App token supplied through the `token`
 input; such a push triggers CI again. The token is never placed in the remote URL or the
 command line: a one-shot git credential helper reads it from the environment, and the push
-targets the plain repository URL. The action also refuses fork pull requests and skips
-when the last commit already carries the `[ruff-autofix]` marker, to avoid a loop.
+targets the plain repository URL. It also refuses fork pull requests, a remote branch that
+is not at the pull request head, and any push target other than the pull request branch.
 
 For a fork pull request, comment publishing needs a write token the workflow does not have;
 the patch remains in the job summary.

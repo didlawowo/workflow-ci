@@ -35,13 +35,16 @@ def request(method: str, path: str, payload: dict | None = None) -> object:
         },
     )
     with urllib.request.urlopen(req, timeout=20) as response:
-        return json.load(response) if response.length != 0 else {}
+        raw = response.read()
+    return json.loads(raw) if raw else {}
 
 
 def existing_comment(number: int) -> int | None:
     page = 1
     while True:
         comments = request("GET", f"/issues/{number}/comments?per_page=100&page={page}")
+        if not isinstance(comments, list):
+            raise TypeError("unexpected comments payload")
         for comment in comments:
             if (comment.get("body") or "").lstrip().startswith(MARKER):
                 return int(comment["id"])
@@ -78,7 +81,11 @@ def main() -> int:
     if len(sys.argv) != 3:
         print(__doc__, file=sys.stderr)
         return 2
-    number = int(sys.argv[1])
+    try:
+        number = int(sys.argv[1])
+    except ValueError:
+        print("PR_NUMBER must be an integer", file=sys.stderr)
+        return 2
     with open(sys.argv[2], encoding="utf-8") as handle:
         patch = handle.read()
     comment_id = existing_comment(number)
@@ -94,6 +101,12 @@ def main() -> int:
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
-    except (urllib.error.URLError, urllib.error.HTTPError, KeyError) as error:
+    except (
+        urllib.error.URLError,
+        urllib.error.HTTPError,
+        KeyError,
+        TypeError,
+        ValueError,
+    ) as error:
         print(f"could not publish the ruff autofix comment: {error}", file=sys.stderr)
         raise SystemExit(1)

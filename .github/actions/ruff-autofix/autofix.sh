@@ -102,7 +102,8 @@ if [ -n "$unexpected" ]; then
 fi
 
 # A fence longer than any tilde run in the patch cannot be closed early.
-FENCE=$(awk '{ line=$0; while (match(line, /~+/)) { if (RLENGTH>m) m=RLENGTH; line=substr(line,RSTART+RLENGTH) } } END { n=m+3; if (n<3) n=3; print substr("~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~", 1, n) }' "$PATCH")
+FENCE_WIDTH=$(awk '{ line=$0; while (match(line, /~+/)) { if (RLENGTH>m) m=RLENGTH; line=substr(line,RSTART+RLENGTH) } } END { n=m+3; if (n<3) n=3; print n }' "$PATCH")
+FENCE=$(printf '%*s' "$FENCE_WIDTH" '' | tr ' ' '~')
 
 echo "changed=true" >> "${GITHUB_OUTPUT:-/dev/null}"
 echo "patch-path=$PATCH" >> "${GITHUB_OUTPUT:-/dev/null}"
@@ -133,6 +134,17 @@ if [ -z "$HEAD_REPO" ] || [ "$HEAD_REPO" != "$BASE_REPO" ] || [ -z "$HEAD_REF" ]
   fail "commit mode refuses fork pull requests"
 fi
 
+export TOKEN
+REMOTE_URL=${PUSH_URL:-https://github.com/${BASE_REPO}.git}
+REMOTE_HEAD=$(git -c 'credential.helper=!f() { echo username=x-access-token; echo "password=$TOKEN"; }; f' \
+  ls-remote "$REMOTE_URL" "refs/heads/${HEAD_REF}" | awk '{print $1}')
+if [ -z "$REMOTE_HEAD" ]; then
+  fail "branch ${HEAD_REF} not found on the remote"
+fi
+if [ -n "$PR_HEAD_SHA" ] && [ "$REMOTE_HEAD" != "$PR_HEAD_SHA" ]; then
+  fail "remote branch ${HEAD_REF} is not at the pull request head"
+fi
+
 git config user.name 'github-actions[bot]'
 git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
 git add -u
@@ -140,7 +152,6 @@ git commit -m "chore(ruff): autofix [ruff-autofix]"
 
 # The token stays out of the URL and the command line: the credential helper
 # reads it from the environment, which git never prints.
-export TOKEN
 git -c 'credential.helper=!f() { echo username=x-access-token; echo "password=$TOKEN"; }; f' \
-  push "${PUSH_URL:-https://github.com/${BASE_REPO}.git}" "HEAD:${HEAD_REF}"
+  push "$REMOTE_URL" "HEAD:${HEAD_REF}"
 echo "::notice title=Ruff autofix::autofix pushed to ${HEAD_REF}; the token push triggers CI again"
