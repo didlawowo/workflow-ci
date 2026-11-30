@@ -1,0 +1,69 @@
+# Ruff autofix
+
+Ruff failures are mostly mechanical: unused imports, import order, formatting. Instead of
+asking a reviewer or a model to guess the fix, this action computes the exact patch and
+gives it to whoever can apply it.
+
+It is opt-in: a consumer adds one step to its pull request workflow. Without that step,
+nothing changes.
+
+## What it does
+
+1. Runs `ruff check --fix` then `ruff format` in the working tree, captures the combined
+   `git diff`, then restores the tree.
+2. Publishes the patch in the job summary and, for a same-repository pull request, in a
+   single pull request comment identified by `<!-- ruff-autofix -->` (updated on each run,
+   never duplicated).
+3. Fails the step when a patch exists, so the red gate stays red until the fix is applied.
+
+Only mechanical fixes are in the patch. Violations that `ruff` cannot fix remain, and the
+existing `python-quality-security` action still reports them as annotations.
+
+## Usage
+
+```yaml
+permissions:
+  contents: read
+  pull-requests: write
+
+steps:
+  - uses: actions/checkout@v6
+    with:
+      ref: ${{ github.event.pull_request.head.sha }}
+  - uses: didlawowo/workflow-ci/.github/actions/ruff-autofix@v1.0.0
+    with:
+      mode: patch
+```
+
+Pin the action to the released tag of `workflow-ci`, like the other actions.
+
+## Modes
+
+| Mode | Effect | Requirements |
+|---|---|---|
+| `patch` (default) | Comments the patch and fails | `pull-requests: write` for the comment; same-repository PR |
+| `commit` | Applies the patch, commits `chore(ruff): autofix [ruff-autofix]` and pushes to the PR branch | `token` input and `contents: write` |
+
+### Commit mode and CI
+
+A push made with the workflow `github.token` does **not** trigger workflows, so the new
+commit would carry no checks and the pull request would wait forever. Commit mode therefore
+refuses `github.token` and requires a bot or GitHub App token supplied through the `token`
+input; such a push triggers CI again. The action also refuses fork pull requests and skips
+when the last commit already carries the `[ruff-autofix]` marker, to avoid a loop.
+
+For a fork pull request, comment publishing needs a write token the workflow does not have;
+the patch remains in the job summary.
+
+## Version
+
+The action uses the project's `ruff` when `uv run ruff` resolves it, and otherwise
+`uvx --from ruff==0.16.8`, the same fallback as `python-quality-security`. Keeping the same
+version avoids a patch that the lint job would still reject.
+
+## Limits
+
+- It never weakens a gate: the step fails when a patch exists, and no rule is disabled.
+- It does not touch files outside the working directory or commit on `main`.
+- A patch larger than the pull request comment limit is truncated in the comment; the job
+  summary keeps the full diff.

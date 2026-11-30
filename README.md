@@ -19,6 +19,7 @@ Reusable GitHub Actions composite actions and workflow templates for CI/CD pipel
 | `setup-python-env`        | Python + uv; packages use runner-configured Proxpi |
 | `run-python-tests`        | pytest + coverage + Codecov      |
 | `python-quality-security` | ruff, bandit, trufflehog, safety |
+| [`ruff-autofix`](docs/ruff-autofix.md) | Exact ruff fix patch as a PR comment, or commit with a bot token (opt-in) |
 
 ### Go
 

@@ -1,0 +1,131 @@
+name: "Ruff autofix"
+description: "Compute the combined ruff check --fix and ruff format patch of a pull request, comment it, or commit it with an explicit bot token"
+
+inputs:
+  mode:
+    description: "patch (default: comment the diff and fail) or commit (apply and push with token)"
+    required: false
+    default: "patch"
+  working-directory:
+    description: "Project directory containing pyproject.toml"
+    required: false
+    default: "."
+  token:
+    description: "Bot/app token with contents: write, required by commit mode; github.token is refused because its push does not trigger CI"
+    required: false
+    default: ""
+  comment:
+    description: "Post or update the patch as a pull request comment (same-repository PR only)"
+    required: false
+    default: "true"
+  python-version:
+    description: "Python version"
+    required: false
+    default: "3.12"
+
+outputs:
+  changed:
+    description: "Whether ruff has mechanical fixes to apply"
+    value: ${{ steps.autofix.outputs.changed }}
+  patch-path:
+    description: "Absolute path of the combined patch"
+    value: ${{ steps.autofix.outputs.patch-path }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Setup Python environment
+      uses: $/.github/actions/setup-python-env
+      with:
+        python-version: ${{ inputs.python-version }}
+        install-dev: "true"
+        working-directory: ${{ inputs.working-directory }}
+
+    - name: Compute the ruff autofix patch
+      id: autofix
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        MODE: ${{ inputs.mode }}
+        TOKEN: ${{ inputs.token }}
+        DEFAULT_TOKEN: ${{ github.token }}
+        COMMENT: ${{ inputs.comment }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        BASE_REPO: ${{ github.repository }}
+        HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+        case "$MODE" in
+          patch|commit) ;;
+          *) echo "::error title=Ruff autofix::mode must be patch or commit"; exit 2 ;;
+        esac
+        git rev-parse --is-inside-work-tree >/dev/null 2>&1 || {
+          echo "::error title=Ruff autofix::check out the pull request head before this action"; exit 2; }
+        if [ -n "$(git status --porcelain)" ]; then
+          echo "::error title=Ruff autofix::working tree is not clean; refusing to compute a patch"; exit 2
+        fi
+        if [ "$MODE" = "commit" ] && git log -1 --format=%B | grep -qF '[ruff-autofix]'; then
+          echo "::notice title=Ruff autofix::last commit is already an autofix; nothing to do"
+          echo "changed=false" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+
+        if uv run ruff --version >/dev/null 2>&1; then
+          RUFF=(uv run ruff)
+        else
+          RUFF=(uvx --from ruff==0.16.8 ruff)
+        fi
+
+        "${RUFF[@]}" check . --fix >/dev/null 2>&1 || true
+        "${RUFF[@]}" format . >/dev/null 2>&1 || true
+
+        PATCH="${RUNNER_TEMP:-/tmp}/ruff-autofix-${GITHUB_RUN_ID}-${GITHUB_JOB}.patch"
+        git diff > "$PATCH"
+        if [ ! -s "$PATCH" ]; then
+          git checkout -- .
+          echo "changed=false" >> "$GITHUB_OUTPUT"
+          echo "Ruff reports no mechanical fix."
+          exit 0
+        fi
+        echo "changed=true" >> "$GITHUB_OUTPUT"
+        echo "patch-path=$PATCH" >> "$GITHUB_OUTPUT"
+        {
+          echo "## Ruff autofix"
+          echo
+          echo "Combined \`ruff check --fix\` and \`ruff format\` patch. Apply it with \`git apply\` (paths are repository-relative)."
+          echo
+          echo '~~~diff'
+          cat "$PATCH"
+          echo '~~~'
+        } >> "$GITHUB_STEP_SUMMARY"
+        FILES=$(git diff --name-only | tr '\n' ' ')
+        echo "::error title=Ruff autofix::mechanical fixes available in: $FILES (patch in the job summary and the pull request comment)"
+
+        if [ "$MODE" = "commit" ]; then
+          if [ -z "$TOKEN" ] || [ "$TOKEN" = "$DEFAULT_TOKEN" ]; then
+            echo "::error title=Ruff autofix::commit mode needs a bot/app token; github.token is refused because its push does not trigger CI"
+            git checkout -- .
+            exit 2
+          fi
+          if [ -z "$HEAD_REPO" ] || [ "$HEAD_REPO" != "$BASE_REPO" ] || [ -z "$HEAD_REF" ]; then
+            echo "::error title=Ruff autofix::commit mode refuses fork pull requests"
+            git checkout -- .
+            exit 2
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -u
+          git commit -m "chore(ruff): autofix [ruff-autofix]"
+          git push "https://x-access-token:${TOKEN}@github.com/${BASE_REPO}.git" "HEAD:${HEAD_REF}"
+          echo "::notice title=Ruff autofix::autofix pushed to ${HEAD_REF}; the token push triggers CI again"
+          exit 0
+        fi
+
+        if [ "$COMMENT" = "true" ] && [ -n "$PR_NUMBER" ] && [ -n "$HEAD_REPO" ] && [ "$HEAD_REPO" = "$BASE_REPO" ]; then
+          GITHUB_TOKEN="$DEFAULT_TOKEN" python3 "$ACTION_PATH/comment.py" "$PR_NUMBER" "$PATCH" \
+            || echo "::warning title=Ruff autofix::could not post the patch comment"
+        fi
+        git checkout -- .
+        exit 1
