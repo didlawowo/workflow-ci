@@ -9,6 +9,7 @@ other comment is read or modified.
 
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.request
@@ -49,6 +50,11 @@ def existing_comment(number: int) -> int | None:
         page += 1
 
 
+def fence_for(patch: str) -> str:
+    longest = max((len(run) for run in re.findall(r"~+", patch)), default=0)
+    return "~" * max(3, longest + 3)
+
+
 def body(patch: str) -> str:
     if len(patch) > MAX_BODY:
         head = patch[: MAX_BODY - 400]
@@ -56,14 +62,15 @@ def body(patch: str) -> str:
             head
             + "\n… patch tronqué : lire le résumé du job pour la version complète.\n"
         )
+    fence = fence_for(patch)
     return (
         f"{MARKER}\n"
         "### Ruff autofix disponible\n\n"
         "Le lint ne passe pas, mais ces corrections sont mécaniques. Applique le patch "
         "ci-dessous (`git apply`), puis relance la CI. Rien n'a été poussé.\n\n"
-        "~~~diff\n"
+        f"{fence}diff\n"
         f"{patch}"
-        "~~~\n"
+        f"{fence}\n"
     )
 
 

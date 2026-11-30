@@ -62,6 +62,11 @@ when the last commit already carries the `[ruff-autofix]` marker, to avoid a loo
 For a fork pull request, comment publishing needs a write token the workflow does not have;
 the patch remains in the job summary.
 
+If the last commit already carries the `[ruff-autofix]` marker and ruff still finds a patch
+(version or configuration changed), commit mode fails instead of pushing a second autofix:
+the loop stops and a human decides. A patch after an autofix commit is never reported as
+"no fix".
+
 ## Version
 
 The action uses the project's `ruff` when `uv run --no-sync ruff` resolves it, and

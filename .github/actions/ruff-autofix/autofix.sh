@@ -15,8 +15,16 @@ HEAD_REF=${HEAD_REF:-}
 ACTION_PATH=${ACTION_PATH:-$(cd "$(dirname "$0")" && pwd)}
 PUSH_URL=${PUSH_URL:-}
 WORKING_DIRECTORY=${WORKING_DIRECTORY:-.}
+MUTATED=0
+
+restore() {
+  if [ "$MUTATED" = 1 ]; then
+    git checkout -- . 2>/dev/null || true
+  fi
+}
 
 fail() {
+  restore
   echo "::error title=Ruff autofix::$1" >&2
   exit 2
 }
@@ -59,13 +67,8 @@ fi
 if [ "$MODE" = "commit" ] && [ -z "$PR_NUMBER" ]; then
   fail "commit mode only runs on pull_request events"
 fi
-if [ "$MODE" = "commit" ] && git log -1 --format=%B | grep -qF '[ruff-autofix]'; then
-  echo "::notice title=Ruff autofix::last commit is already an autofix; nothing to do"
-  echo "changed=false" >> "${GITHUB_OUTPUT:-/dev/null}"
-  exit 0
-fi
-
 status=0
+MUTATED=1
 "${RUFF[@]}" check . --fix >/dev/null 2>&1 || status=$?
 if [ "$status" -gt 1 ]; then
   fail "ruff check failed to run (exit $status), not a mechanical fix"
@@ -79,19 +82,27 @@ fi
 PATCH="${RUNNER_TEMP:-/tmp}/ruff-autofix-${GITHUB_RUN_ID:-local}-${GITHUB_JOB:-job}.patch"
 git diff > "$PATCH"
 if [ ! -s "$PATCH" ]; then
-  git checkout -- .
+  restore
   echo "changed=false" >> "${GITHUB_OUTPUT:-/dev/null}"
   echo "Ruff reports no mechanical fix."
   exit 0
+fi
+
+# A patch after an autofix commit means ruff still disagrees (version or config
+# changed). Refuse instead of pushing in a loop, and never report success.
+if [ "$MODE" = "commit" ] && git log -1 --format=%B | grep -qF '[ruff-autofix]'; then
+  fail "last commit is an autofix and a patch remains; refusing to loop"
 fi
 
 # Only Python sources belong to a ruff patch. Anything else means the tool or
 # its environment modified the repository.
 unexpected=$(git diff --name-only | grep -Ev '\.(py|pyi|ipynb)$' || true)
 if [ -n "$unexpected" ]; then
-  git checkout -- .
   fail "unexpected files in the patch: $(echo "$unexpected" | tr '\n' ' ')"
 fi
+
+# A fence longer than any tilde run in the patch cannot be closed early.
+FENCE=$(awk '{ line=$0; while (match(line, /~+/)) { if (RLENGTH>m) m=RLENGTH; line=substr(line,RSTART+RLENGTH) } } END { n=m+3; if (n<3) n=3; print substr("~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~", 1, n) }' "$PATCH")
 
 echo "changed=true" >> "${GITHUB_OUTPUT:-/dev/null}"
 echo "patch-path=$PATCH" >> "${GITHUB_OUTPUT:-/dev/null}"
@@ -100,9 +111,9 @@ echo "patch-path=$PATCH" >> "${GITHUB_OUTPUT:-/dev/null}"
   echo
   echo "Combined \`ruff check --fix\` and \`ruff format\` patch. Apply it with \`git apply\` (paths are repository-relative)."
   echo
-  echo '~~~diff'
+  echo "${FENCE}diff"
   cat "$PATCH"
-  echo '~~~'
+  echo "$FENCE"
 } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 echo "::error title=Ruff autofix::mechanical fixes available in: $(git diff --name-only | tr '\n' ' ')"
 
@@ -111,16 +122,14 @@ if [ "$MODE" = "patch" ]; then
     GITHUB_TOKEN="$DEFAULT_TOKEN" python3 "$ACTION_PATH/comment.py" "$PR_NUMBER" "$PATCH" \
       || echo "::warning title=Ruff autofix::could not post the patch comment"
   fi
-  git checkout -- .
+  restore
   exit 1
 fi
 
 if [ -z "$TOKEN" ] || [ "$TOKEN" = "$DEFAULT_TOKEN" ]; then
-  git checkout -- .
   fail "commit mode needs a bot/app token; github.token is refused because its push does not trigger CI"
 fi
 if [ -z "$HEAD_REPO" ] || [ "$HEAD_REPO" != "$BASE_REPO" ] || [ -z "$HEAD_REF" ]; then
-  git checkout -- .
   fail "commit mode refuses fork pull requests"
 fi
 

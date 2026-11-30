@@ -61,8 +61,12 @@ case "${1:-}" in
       lock) echo "# lock" >> uv.lock; exit 1 ;;
       fail) exit 2 ;;
       clean) exit 0 ;;
+      formatfail) echo "# fix" >> app.py; exit 1 ;;
+      tilde) printf "# ~~~\n" >> app.py; exit 1 ;;
     esac ;;
-  format) exit 0 ;;
+  format)
+    [ "${STUB_MODE:-fix}" = formatfail ] && exit 2
+    exit 0 ;;
 esac
 exit 0
 """
@@ -227,3 +231,58 @@ def test_comment_helper_only_touches_its_own_marker():
     assert "/issues/comments/{comment_id}" in text
     assert "pulls/" not in text
     assert DOC.is_file()
+
+
+def test_tree_is_restored_when_format_fails(tmp_path):
+    repo, _ = make_repo(tmp_path)
+    result, _, _ = run_action(
+        tmp_path, repo, make_stub_bin(tmp_path), STUB_MODE="formatfail"
+    )
+    assert result.returncode == 2
+    assert "format failed" in result.stderr
+    assert git(repo, "status", "--porcelain") == ""
+
+
+def test_marker_without_patch_succeeds(tmp_path):
+    repo, _ = make_repo(tmp_path)
+    git(repo, "commit", "-q", "--allow-empty", "-m", "chore: autofix [ruff-autofix]")
+    before = git(repo, "rev-parse", "HEAD")
+    result, output, _ = run_action(
+        tmp_path,
+        repo,
+        make_stub_bin(tmp_path),
+        MODE="commit",
+        TOKEN="bot-token",
+        STUB_MODE="clean",
+    )
+    assert result.returncode == 0, result.stderr
+    assert "changed=false" in output
+    assert git(repo, "rev-parse", "HEAD") == before
+
+
+def test_marker_with_a_patch_is_refused(tmp_path):
+    repo, remote = make_repo(tmp_path)
+    git(repo, "commit", "-q", "--allow-empty", "-m", "chore: autofix [ruff-autofix]")
+    before = git(repo, "rev-parse", "HEAD")
+    result, _, _ = run_action(
+        tmp_path,
+        repo,
+        make_stub_bin(tmp_path),
+        MODE="commit",
+        TOKEN="bot-token",
+        PUSH_URL=f"file://{remote}",
+    )
+    assert result.returncode == 2
+    assert "refusing to loop" in result.stderr
+    assert git(repo, "rev-parse", "HEAD") == before
+    assert git(repo, "status", "--porcelain") == ""
+
+
+def test_fence_is_longer_than_tildes_in_the_patch(tmp_path):
+    repo, _ = make_repo(tmp_path)
+    result, _, summary = run_action(
+        tmp_path, repo, make_stub_bin(tmp_path), STUB_MODE="tilde"
+    )
+    assert result.returncode == 1, result.stderr
+    assert "~~~~~~diff" in summary
+    assert "\n~~~~~~\n" in summary
