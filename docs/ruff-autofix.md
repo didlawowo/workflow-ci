@@ -35,6 +35,11 @@ steps:
       mode: patch
 ```
 
+The `ref` is mandatory: on a `pull_request` event the default checkout is the merge
+commit, and the action refuses any `HEAD` that is not
+`github.event.pull_request.head.sha`. A patch or commit computed on the merge commit
+would not be the pull request's change.
+
 Pin the action to the released tag of `workflow-ci`, like the other actions.
 
 ## Modes
@@ -49,7 +54,9 @@ Pin the action to the released tag of `workflow-ci`, like the other actions.
 A push made with the workflow `github.token` does **not** trigger workflows, so the new
 commit would carry no checks and the pull request would wait forever. Commit mode therefore
 refuses `github.token` and requires a bot or GitHub App token supplied through the `token`
-input; such a push triggers CI again. The action also refuses fork pull requests and skips
+input; such a push triggers CI again. The token is never placed in the remote URL or the
+command line: a one-shot git credential helper reads it from the environment, and the push
+targets the plain repository URL. The action also refuses fork pull requests and skips
 when the last commit already carries the `[ruff-autofix]` marker, to avoid a loop.
 
 For a fork pull request, comment publishing needs a write token the workflow does not have;
@@ -57,9 +64,15 @@ the patch remains in the job summary.
 
 ## Version
 
-The action uses the project's `ruff` when `uv run ruff` resolves it, and otherwise
-`uvx --from ruff==0.16.8`, the same fallback as `python-quality-security`. Keeping the same
-version avoids a patch that the lint job would still reject.
+The action uses the project's `ruff` when `uv run --no-sync ruff` resolves it, and
+otherwise `uvx --from ruff==0.16.8`, the same fallback as `python-quality-security`.
+Keeping the same version avoids a patch that the lint job would still reject. `--no-sync`
+prevents `uv` from updating a tracked lockfile while the patch is computed.
+
+If neither command can run `ruff --version`, the action fails with an explicit error: an
+unavailable tool is never reported as "no fix". After the fixes, the diff is also checked:
+any file outside `*.py`, `*.pyi` and `*.ipynb` aborts the run and restores the tree, so a
+lockfile or generated file can never enter the patch.
 
 ## Limits
 
