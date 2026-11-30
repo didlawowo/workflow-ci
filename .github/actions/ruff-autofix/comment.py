@@ -59,22 +59,21 @@ def fence_for(patch: str) -> str:
 
 
 def body(patch: str) -> str:
-    if len(patch) > MAX_BODY:
-        head = patch[: MAX_BODY - 400]
-        patch = (
-            head
-            + "\n… patch tronqué : lire le résumé du job pour la version complète.\n"
-        )
-    fence = fence_for(patch)
-    return (
+    header = (
         f"{MARKER}\n"
         "### Ruff autofix disponible\n\n"
         "Le lint ne passe pas, mais ces corrections sont mécaniques. Applique le patch "
         "ci-dessous (`git apply`), puis relance la CI. Rien n'a été poussé.\n\n"
-        f"{fence}diff\n"
-        f"{patch}"
-        f"{fence}\n"
     )
+    suffix = "\n… patch tronqué : lire le résumé du job pour la version complète.\n"
+    while True:
+        fence = fence_for(patch)
+        total = len(header) + 2 * len(fence) + len("diff\n") + len(patch) + 1
+        if total <= MAX_BODY:
+            break
+        cut = len(patch) - (total - MAX_BODY) - len(suffix) - 1
+        patch = suffix if cut <= 0 else patch[:cut] + suffix
+    return f"{header}{fence}diff\n{patch}{fence}\n"
 
 
 def main() -> int:

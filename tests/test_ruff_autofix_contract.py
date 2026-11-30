@@ -1,4 +1,5 @@
 import py_compile
+import re
 import stat
 import subprocess
 from pathlib import Path
@@ -63,6 +64,7 @@ case "${1:-}" in
       clean) exit 0 ;;
       formatfail) echo "# fix" >> app.py; exit 1 ;;
       tilde) printf "# ~~~\n" >> app.py; exit 1 ;;
+      untracked) echo "cache" > cache.txt; exit 1 ;;
     esac ;;
   format)
     [ "${STUB_MODE:-fix}" = formatfail ] && exit 2
@@ -286,3 +288,40 @@ def test_fence_is_longer_than_tildes_in_the_patch(tmp_path):
     assert result.returncode == 1, result.stderr
     assert "~~~~~~diff" in summary
     assert "\n~~~~~~\n" in summary
+
+
+def test_untracked_file_is_refused_and_removed(tmp_path):
+    repo, _ = make_repo(tmp_path)
+    result, _, _ = run_action(
+        tmp_path, repo, make_stub_bin(tmp_path), STUB_MODE="untracked"
+    )
+    assert result.returncode == 2
+    assert "unexpected files" in result.stderr
+    assert not (repo / "cache.txt").exists()
+    assert git(repo, "status", "--porcelain") == ""
+
+
+def test_credential_helper_never_puts_the_token_in_the_url(tmp_path):
+    script = SCRIPT.read_text()
+    match = re.search(r"credential\.helper=([^']+)'", script)
+    assert match, "credential helper not found"
+    assert "https://x-access-token" not in script
+    result = subprocess.run(
+        ["git", "-c", f"credential.helper={match.group(1)}", "credential", "fill"],
+        input="protocol=https\nhost=github.com\n\n",
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+        env={
+            "PATH": "/usr/bin:/bin",
+            "HOME": str(tmp_path),
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_CONFIG_SYSTEM": "/dev/null",
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_TERMINAL_PROMPT": "0",
+            "TOKEN": "secret-token",
+        },
+        check=False,
+    )
+    assert "password=secret-token" in result.stdout
+    assert "username=x-access-token" in result.stdout

@@ -23,7 +23,7 @@ def test_body_truncates_large_patches():
     patch = "+" + "x" * (comment.MAX_BODY + 100)
     body = comment.body(patch)
     assert "patch tronqué" in body
-    assert len(body) < comment.MAX_BODY + 1000
+    assert len(body) <= comment.MAX_BODY
 
 
 def test_existing_comment_paginates(monkeypatch):

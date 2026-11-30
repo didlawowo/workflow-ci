@@ -20,6 +20,9 @@ MUTATED=0
 restore() {
   if [ "$MUTATED" = 1 ]; then
     git checkout -- . 2>/dev/null || true
+    # The tree was verified clean before the run: remove what ruff created
+    # (caches, temporary files) without touching anything pre-existing.
+    git clean -fdq 2>/dev/null || true
   fi
 }
 
@@ -69,14 +72,21 @@ if [ "$MODE" = "commit" ] && [ -z "$PR_NUMBER" ]; then
 fi
 status=0
 MUTATED=1
-"${RUFF[@]}" check . --fix >/dev/null 2>&1 || status=$?
+"${RUFF[@]}" check . --fix --no-cache >/dev/null 2>&1 || status=$?
 if [ "$status" -gt 1 ]; then
   fail "ruff check failed to run (exit $status), not a mechanical fix"
 fi
 status=0
-"${RUFF[@]}" format . >/dev/null 2>&1 || status=$?
+"${RUFF[@]}" format --no-cache . >/dev/null 2>&1 || status=$?
 if [ "$status" -ne 0 ]; then
   fail "ruff format failed to run (exit $status)"
+fi
+
+# `git diff` ignores untracked files; `git status` does not. Anything outside
+# Python sources means the tool or its environment wrote to the repository.
+unexpected=$(git status --porcelain | sed 's/^...//' | grep -Ev '\.(py|pyi|ipynb)$' || true)
+if [ -n "$unexpected" ]; then
+  fail "unexpected files in the patch: $(echo "$unexpected" | tr '\n' ' ')"
 fi
 
 PATCH="${RUNNER_TEMP:-/tmp}/ruff-autofix-${GITHUB_RUN_ID:-local}-${GITHUB_JOB:-job}.patch"
@@ -96,11 +106,6 @@ fi
 
 # Only Python sources belong to a ruff patch. Anything else means the tool or
 # its environment modified the repository.
-unexpected=$(git diff --name-only | grep -Ev '\.(py|pyi|ipynb)$' || true)
-if [ -n "$unexpected" ]; then
-  fail "unexpected files in the patch: $(echo "$unexpected" | tr '\n' ' ')"
-fi
-
 # A fence longer than any tilde run in the patch cannot be closed early.
 FENCE_WIDTH=$(awk '{ line=$0; while (match(line, /~+/)) { if (RLENGTH>m) m=RLENGTH; line=substr(line,RSTART+RLENGTH) } } END { n=m+3; if (n<3) n=3; print n }' "$PATCH")
 FENCE=$(printf '%*s' "$FENCE_WIDTH" '' | tr ' ' '~')
@@ -152,6 +157,8 @@ git commit -m "chore(ruff): autofix [ruff-autofix]"
 
 # The token stays out of the URL and the command line: the credential helper
 # reads it from the environment, which git never prints.
-git -c 'credential.helper=!f() { echo username=x-access-token; echo "password=$TOKEN"; }; f' \
-  push "$REMOTE_URL" "HEAD:${HEAD_REF}"
+if ! git -c 'credential.helper=!f() { echo username=x-access-token; echo "password=$TOKEN"; }; f' \
+  push "$REMOTE_URL" "HEAD:${HEAD_REF}"; then
+  fail "push failed; the local autofix commit was not published"
+fi
 echo "::notice title=Ruff autofix::autofix pushed to ${HEAD_REF}; the token push triggers CI again"
