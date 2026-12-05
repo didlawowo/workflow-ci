@@ -1,0 +1,106 @@
+name: "Merge Python Test Shards"
+description: "Check that the shards covered the whole suite, merge their coverage and enforce the same threshold as a single run"
+
+inputs:
+  shard-count:
+    required: true
+  shards-result:
+    description: "Result of the shard matrix job; only success passes"
+    required: true
+  python-version:
+    required: false
+    default: "3.12"
+  working-directory:
+    required: false
+    default: "."
+  coverage-report-path:
+    required: false
+    default: "coverage-reports/coverage.xml"
+  coverage-threshold:
+    required: false
+    default: "30"
+
+outputs:
+  coverage-percentage:
+    value: ${{ steps.merge.outputs.percentage }}
+  tests-passed:
+    value: ${{ steps.merge.outputs.passed }}
+  test-count:
+    value: ${{ steps.merge.outputs.count }}
+  tests-failed:
+    value: ${{ steps.merge.outputs.failed }}
+  tests-skipped:
+    value: ${{ steps.merge.outputs.skipped }}
+
+runs:
+  using: "composite"
+  steps:
+    # coverage comes from the consumer's locked environment, as in a single run.
+    - name: Setup Python environment
+      uses: $/.github/actions/setup-python-env
+      with:
+        python-version: ${{ inputs.python-version }}
+        install-dev: "true"
+        working-directory: ${{ inputs.working-directory }}
+
+    - name: Download shard results
+      uses: actions/download-artifact@v7
+      with:
+        pattern: python-test-shard-*
+        path: ${{ runner.temp }}/python-test-shards
+        merge-multiple: true
+
+    # Fail closed: a failed or missing shard, an incomplete split or a missing
+    # coverage file fails the verification; the threshold is unchanged.
+    - name: Check shards and merge coverage
+      id: merge
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        SHARD_COUNT: ${{ inputs.shard-count }}
+        SHARDS_RESULT: ${{ inputs.shards-result }}
+        COVERAGE_REPORT: ${{ inputs.coverage-report-path }}
+        THRESHOLD: ${{ inputs.coverage-threshold }}
+        CHECKER: ${{ github.action_path }}/check_test_shards.py
+      run: |
+        set -euo pipefail
+        shards="$RUNNER_TEMP/python-test-shards"
+        ls -l "$shards"
+        python3 "$CHECKER" "$SHARD_COUNT" "$shards"/manifest-*.json
+        for i in $(seq 1 "$SHARD_COUNT"); do
+          test -s "$shards/coverage-data-$i"
+          test -s "$shards/pytest-report-$i.xml"
+        done
+        mkdir -p "$(dirname "$COVERAGE_REPORT")"
+        uv run --no-sync coverage combine --keep "$shards"/coverage-data-*
+        uv run --no-sync coverage xml -o "$COVERAGE_REPORT"
+        uv run --no-sync coverage report | tail -3
+        uv run --no-sync python - "$COVERAGE_REPORT" "$THRESHOLD" "$GITHUB_OUTPUT" "$shards"/pytest-report-*.xml <<'PY'
+        import sys
+        import xml.etree.ElementTree as ET
+
+        coverage_report, threshold, output, *reports = sys.argv[1:]
+        rate = ET.parse(coverage_report).getroot().attrib.get("line-rate")
+        if rate is None:
+            raise SystemExit("coverage XML is missing the root line-rate attribute")
+        percentage = float(rate) * 100
+        total = failed = skipped = 0
+        for report in reports:
+            root = ET.parse(report).getroot()
+            suites = [root] if "tests" in root.attrib else list(root.findall("./testsuite"))
+            for suite in suites:
+                total += int(float(suite.attrib.get("tests", 0)))
+                failed += int(float(suite.attrib.get("failures", 0))) + int(float(suite.attrib.get("errors", 0)))
+                skipped += int(float(suite.attrib.get("skipped", suite.attrib.get("disabled", 0))))
+        with open(output, "a", encoding="utf-8") as handle:
+            handle.write(f"percentage={percentage:.1f}\ncount={total}\nfailed={failed}\nskipped={skipped}\n")
+            handle.write(f"passed={'true' if failed == 0 else 'false'}\n")
+        if failed:
+            raise SystemExit(f"Python test evidence reports failure (failed={failed}).")
+        if percentage < float(threshold):
+            raise SystemExit(f"Coverage {percentage:.1f}% is below threshold {float(threshold):.1f}%")
+        PY
+        if [ "$SHARDS_RESULT" != "success" ]; then
+          echo "::error::Python test shards did not all succeed ($SHARDS_RESULT)."
+          exit 1
+        fi
