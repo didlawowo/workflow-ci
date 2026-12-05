@@ -755,7 +755,7 @@ def test_documentation_only_mode_is_opt_in_and_keeps_quality_and_secret_scan():
     assert scope["outputs"]["documentation-only"].endswith("|| 'false' }}")
 
     independent = jobs["independent-verification"]
-    assert independent["needs"] == ["change-scope"]
+    assert independent["needs"] == ["change-scope", "python-test-shards"]
     assert "!cancelled()" in independent["if"]
     assert "needs.change-scope.result == 'success'" in independent["if"]
     assert (
@@ -837,3 +837,15 @@ def test_trusted_gate_reads_a_cascade_from_a_cancelled_scope_as_cancelled(tmp_pa
            "MUTATION_REPORT_FILE": "", "MUTATION_REPORT_PRESENT": "false"}
     assert subprocess.run(["bash", "-c", script], env=env).returncode == 1
     assert output.read_text() == "status=cancelled\n"
+
+
+def test_python_test_shards_are_opt_in_and_keep_the_single_run_by_default():
+    workflow = yaml.safe_load(WORKFLOW.read_text())
+    assert workflow[True]["workflow_call"]["inputs"]["python-test-shards"]["default"] == 1
+    jobs = workflow["jobs"]
+    assert "inputs.python-test-shards > 1" in jobs["python-test-shards"]["if"]
+    steps = {s.get("id"): s for s in jobs["independent-verification"]["steps"]}
+    assert "inputs.python-test-shards <= 1" in steps["python-tests"]["if"]
+    assert "inputs.python-test-shards > 1" in steps["python-shards"]["if"]
+    assert steps["python-shards"]["with"]["coverage-threshold"] == "${{ steps.threshold.outputs.value }}"
+    assert "needs.python-test-shards.result" in steps["python-shards"]["with"]["shards-result"]

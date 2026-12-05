@@ -62,6 +62,11 @@ on:
         required: false
         type: string
         default: ""
+      python-test-shards:
+        description: "Split the independent Python test run into this many parallel jobs (2 to 8) before Independent quality execution, which checks that the shards covered the whole suite, merges their coverage and enforces the same threshold. 1, the default, keeps the single run and starts no extra job."
+        required: false
+        type: number
+        default: 1
       python-junit-report-path:
         description: "Python JUnit XML path relative to working-directory"
         required: false
@@ -153,9 +158,48 @@ jobs:
         with:
           documentation-paths: ${{ inputs.documentation-only-paths }}
 
+  python-test-shards:
+    name: "Python test shard ${{ matrix.shard }}"
+    needs: [change-scope]
+    # Opt-in: with python-test-shards at 1 no job starts. Same start conditions
+    # as Independent quality execution, which consumes these results.
+    if: >-
+      !cancelled() && inputs.enable-independent-verification
+      && inputs.repo-type == 'python' && inputs.python-test-shards > 1
+      && (needs.change-scope.result == 'success' || (needs.change-scope.result == 'skipped' && inputs.documentation-only-paths == ''))
+      && needs.change-scope.outputs.documentation-only != 'true'
+      && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # Expressions cannot build a range: 2 to 8 are listed (1 never starts the
+        # job). Any other value yields an empty matrix, which fails the job and
+        # therefore the gate.
+        shard: ${{ fromJSON(inputs.python-test-shards <= 1 && '[1]' || inputs.python-test-shards == 2 && '[1,2]' || inputs.python-test-shards == 3 && '[1,2,3]' || inputs.python-test-shards == 4 && '[1,2,3,4]' || inputs.python-test-shards == 5 && '[1,2,3,4,5]' || inputs.python-test-shards == 6 && '[1,2,3,4,5,6]' || inputs.python-test-shards == 7 && '[1,2,3,4,5,6,7]' || inputs.python-test-shards == 8 && '[1,2,3,4,5,6,7,8]' || '[]') }}
+    steps:
+      - uses: $/.github/actions/checkout-source
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: $/.github/actions/python-test-shard
+        with:
+          shard: ${{ matrix.shard }}
+          shard-count: ${{ inputs.python-test-shards }}
+          python-version: ${{ inputs.python-version }}
+          working-directory: ${{ inputs.working-directory }}
+          test-command: ${{ inputs.python-test-command }}
+          junit-report-path: ${{ inputs.python-junit-report-path }}
+          coverage-report-path: ${{ inputs.python-coverage-report-path }}
+          coverage-source: ${{ inputs.python-source-path }}
+
   independent-verification:
     name: "Independent quality execution"
-    needs: [change-scope]
+    needs: [change-scope, python-test-shards]
     # Runs when the change scope succeeded, or was not requested at all. A
     # failed or cancelled classification skips this job and fails the gate.
     if: >-
@@ -171,11 +215,11 @@ jobs:
     # never from the job environment: code under test can write $GITHUB_ENV.
     outputs:
       documentation-only: ${{ needs.change-scope.outputs.documentation-only == 'true' }}
-      coverage-percentage: ${{ steps.python-tests.outputs.coverage-percentage || steps.go-tests.outputs.coverage-percentage || steps.node-tests.outputs.coverage-percentage }}
-      tests-total: ${{ steps.python-tests.outputs.test-count || steps.go-tests.outputs.test-count || steps.node-tests.outputs.test-count }}
-      tests-failed: ${{ steps.python-tests.outputs.tests-failed || steps.go-tests.outputs.tests-failed || steps.node-tests.outputs.tests-failed }}
-      tests-skipped: ${{ steps.python-tests.outputs.tests-skipped || steps.go-tests.outputs.tests-skipped || steps.node-tests.outputs.tests-skipped }}
-      test-status: ${{ inputs.repo-type == 'python' && steps.python-tests.outcome || inputs.repo-type == 'go' && steps.go-tests.outcome || steps.node-tests.outcome }}
+      coverage-percentage: ${{ steps.python-tests.outputs.coverage-percentage || steps.python-shards.outputs.coverage-percentage || steps.go-tests.outputs.coverage-percentage || steps.node-tests.outputs.coverage-percentage }}
+      tests-total: ${{ steps.python-tests.outputs.test-count || steps.python-shards.outputs.test-count || steps.go-tests.outputs.test-count || steps.node-tests.outputs.test-count }}
+      tests-failed: ${{ steps.python-tests.outputs.tests-failed || steps.python-shards.outputs.tests-failed || steps.go-tests.outputs.tests-failed || steps.node-tests.outputs.tests-failed }}
+      tests-skipped: ${{ steps.python-tests.outputs.tests-skipped || steps.python-shards.outputs.tests-skipped || steps.go-tests.outputs.tests-skipped || steps.node-tests.outputs.tests-skipped }}
+      test-status: ${{ inputs.repo-type == 'python' && inputs.python-test-shards > 1 && steps.python-shards.outcome || inputs.repo-type == 'python' && steps.python-tests.outcome || inputs.repo-type == 'go' && steps.go-tests.outcome || steps.node-tests.outcome }}
       sonar-status: ${{ vars.SONAR_ENABLED == 'true' && steps.sonarqube.outcome || 'disabled' }}
       sonar-project-url: ${{ steps.sonarqube.outputs.project-url }}
       sonar-current-coverage: ${{ steps.sonarqube.outputs.current-coverage }}
@@ -209,7 +253,7 @@ jobs:
 
       - name: Verify Python tests
         id: python-tests
-        if: inputs.repo-type == 'python' && !(needs.change-scope.outputs.documentation-only == 'true')
+        if: inputs.repo-type == 'python' && inputs.python-test-shards <= 1 && !(needs.change-scope.outputs.documentation-only == 'true')
         continue-on-error: true
         uses: $/.github/actions/run-python-tests
         with:
@@ -222,6 +266,19 @@ jobs:
           fail-on-coverage: "true"
           coverage-threshold: ${{ steps.threshold.outputs.value }}
           coverage-source: ${{ inputs.python-source-path }}
+
+      - name: Verify Python test shards
+        id: python-shards
+        if: inputs.repo-type == 'python' && inputs.python-test-shards > 1 && !(needs.change-scope.outputs.documentation-only == 'true')
+        continue-on-error: true
+        uses: $/.github/actions/merge-python-test-shards
+        with:
+          shard-count: ${{ inputs.python-test-shards }}
+          shards-result: ${{ needs.python-test-shards.result }}
+          python-version: ${{ inputs.python-version }}
+          working-directory: ${{ inputs.working-directory }}
+          coverage-report-path: ${{ inputs.python-coverage-report-path }}
+          coverage-threshold: ${{ steps.threshold.outputs.value }}
 
       - name: Verify Go tests
         id: go-tests
@@ -321,7 +378,7 @@ jobs:
 
           case "$TYPE" in
             python)
-              [[ "$TRUSTED_DOCUMENTATION_ONLY" == "true" ]] || test "${{ steps.python-tests.outcome }}" = "success" || FAILED=1
+              [[ "$TRUSTED_DOCUMENTATION_ONLY" == "true" ]] || test "${{ inputs.python-test-shards > 1 && steps.python-shards.outcome || steps.python-tests.outcome }}" = "success" || FAILED=1
               test "${{ steps.python-quality.outputs.quality-passed }}" = "true" || FAILED=1
               test "${{ steps.python-quality.outputs.security-issues }}" = "0" || FAILED=1
               ;;
