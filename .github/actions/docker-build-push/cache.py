@@ -65,7 +65,11 @@ def command(env, platform, ref):
     cmd.extend(
         [
             "--cache-to",
-            "type=registry,mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=false,ref="
+            # zstd: smaller cache blobs in oci-storage and faster pulls (CD#2857).
+            # No force-compression: reused gzip layers are not recompressed on
+            # every export; they migrate as layers get rebuilt.
+            "type=registry,mode=max,image-manifest=true,oci-mediatypes=true,"
+            "compression=zstd,ignore-error=false,ref="
             + ref,
         ]
     )

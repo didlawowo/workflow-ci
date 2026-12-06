@@ -68,6 +68,15 @@ def test_command_preserves_build_inputs_without_shell_interpolation():
     assert "org.example.version=1" in cmd
     assert cmd[-2:] == ["--", "context with spaces"]
     assert "ignore-error=false" in cmd[cmd.index("--cache-to") + 1]
+    assert "compression=zstd" in cmd[cmd.index("--cache-to") + 1]
+
+
+def test_pushed_images_are_zstd_and_insecure_only_on_native_plain_http():
+    action = (ROOT / ".github/actions/docker-build-push/action.yml").read_text()
+    build = action.split("    - name: Build and push Docker image\n", 1)[1].split("    - name:", 1)[0]
+    output = next(line for line in build.splitlines() if line.strip().startswith("outputs:"))
+    assert "compression=zstd,force-compression=true,oci-mediatypes=true" in output
+    assert "steps.execution-mode.outputs.use-native == 'true' && ',registry.insecure=true'" in output
 
 
 def test_exports_are_sequential_and_each_manifest_is_verified():
