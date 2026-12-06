@@ -458,7 +458,11 @@ runs:
         # a ClusterIP Service without a 443 port returns. Result: "Head https://
         # <svc>/v2/…: dial tcp <svc-ip>:443: no route to host" (solar-monitoring
         # v0.34.2, 2026-09-02). buildx folds `push: true` into this image output.
-        outputs: ${{ inputs.push == 'true' && inputs.registry-plain-http == 'true' && steps.execution-mode.outputs.use-native == 'true' && 'type=image,push=true,registry.insecure=true' || '' }}
+        # Every pushed image is zstd-compressed (all layers, base included):
+        # smaller blobs in oci-storage, faster pulls by containerd (CD#2857,
+        # validated by docker-build#291). Docker < 23 / containerd < 1.5 cannot
+        # pull zstd layers.
+        outputs: ${{ inputs.push == 'true' && format('type=image,push=true{0},compression=zstd,force-compression=true,oci-mediatypes=true', inputs.registry-plain-http == 'true' && steps.execution-mode.outputs.use-native == 'true' && ',registry.insecure=true' || '') || '' }}
         tags: ${{ steps.meta.outputs.tags }}
         labels: ${{ inputs.labels }}
         build-args: ${{ inputs.build-args }}
@@ -481,7 +485,7 @@ runs:
         platforms: ${{ inputs.push == 'true' && inputs.platforms || '' }}
         push: ${{ inputs.push }}
         load: ${{ inputs.push != 'true' }}
-        outputs: ${{ inputs.push == 'true' && inputs.registry-plain-http == 'true' && 'type=image,push=true,registry.insecure=true' || '' }}
+        outputs: ${{ inputs.push == 'true' && format('type=image,push=true{0},compression=zstd,force-compression=true,oci-mediatypes=true', inputs.registry-plain-http == 'true' && ',registry.insecure=true' || '') || '' }}
         tags: ${{ steps.meta.outputs.tags }}
         labels: ${{ inputs.labels }}
         build-args: ${{ inputs.build-args }}
