@@ -29,7 +29,7 @@ def test_docker_actions_use_node24_capable_majors():
     assert "docker/build-push-action@v7" in TEXT
     assert "docker/login-action@v3" not in TEXT
     assert "docker/setup-qemu-action@v3" not in TEXT
-    assert "docker/setup-qemu-action@v3" not in TEXT
+    assert "docker/setup-buildx-action@v3" not in TEXT
     assert "docker/build-push-action@v6" not in TEXT
 
 
@@ -191,6 +191,11 @@ def _run_execution_mode(
         ("push", "refs/heads/main", "main", "trusted"),
         ("release", "refs/tags/v1.0.0", "main", "trusted"),
         ("schedule", "refs/heads/main", "main", "trusted"),
+        # Le contexte d'un `schedule` ne porte pas `repository` : branche par défaut vide.
+        ("schedule", "refs/heads/main", "", "trusted"),
+        ("push", "refs/tags/v1.0.0", "", "trusted"),
+        ("merge_group", "refs/heads/gh-readonly-queue/main/pr-1", "main", "untrusted"),
+        ("repository_dispatch", "refs/heads/main", "main", "untrusted"),
         ("workflow_dispatch", "refs/heads/main", "main", "trusted"),
         ("workflow_dispatch", "refs/heads/feature", "main", "untrusted"),
         ("pull_request", "refs/heads/main", "main", "untrusted"),

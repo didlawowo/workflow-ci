@@ -236,7 +236,12 @@ runs:
         # every repository's releases (continuous-delivery#2861).
         trust=untrusted
         case "$EVENT_NAME" in
-          push|release|schedule|workflow_dispatch)
+          schedule)
+            # GitHub only runs schedules on the default branch, and the schedule
+            # payload carries no `repository` object (default_branch is empty).
+            [[ "$GIT_REF" == refs/heads/* ]] && trust=trusted
+            ;;
+          push|release|workflow_dispatch)
             if { [ -n "$DEFAULT_BRANCH" ] && [ "$GIT_REF" = "refs/heads/$DEFAULT_BRANCH" ]; } \
                || [[ "$GIT_REF" == refs/tags/* ]]; then
               trust=trusted
@@ -545,7 +550,7 @@ runs:
         # a ClusterIP Service without a 443 port returns. Result: "Head https://
         # <svc>/v2/…: dial tcp <svc-ip>:443: no route to host" (solar-monitoring
         # v0.34.2, 2026-09-02). buildx folds `push: true` into this image output.
-        outputs: ${{ inputs.push == 'true' && inputs.registry-plain-http == 'true' && steps.execution-mode.outputs.use-native == 'true' && steps.native-setup.outcome == 'success' && 'type=image,push=true,registry.insecure=true' || '' }}
+        outputs: ${{ inputs.push == 'true' && inputs.registry-plain-http == 'true' && steps.execution-mode.outputs.use-native == 'true' && steps.native-setup.outcome == 'success' && steps.execution-mode.outputs.single-node != 'true' && 'type=image,push=true,registry.insecure=true' || '' }}
         tags: ${{ steps.meta.outputs.tags }}
         labels: ${{ inputs.labels }}
         build-args: ${{ inputs.build-args }}
