@@ -73,10 +73,14 @@ def test_command_preserves_build_inputs_without_shell_interpolation():
 
 def test_pushed_images_are_zstd_and_insecure_only_on_native_plain_http():
     action = (ROOT / ".github/actions/docker-build-push/action.yml").read_text()
+    for name in ("Build and push Docker image", "Retry native remote BuildKit once"):
+        step = action.split("    - name: " + name + "\n", 1)[1].split("    - name:", 1)[0]
+        output = next(line for line in step.splitlines() if line.strip().startswith("outputs:"))
+        assert "compression=zstd,force-compression=true,oci-mediatypes=true" in output
+    # The retry step only runs on the native builder; the main step must gate
+    # registry.insecure itself so it never reaches docker-container.
     build = action.split("    - name: Build and push Docker image\n", 1)[1].split("    - name:", 1)[0]
-    output = next(line for line in build.splitlines() if line.strip().startswith("outputs:"))
-    assert "compression=zstd,force-compression=true,oci-mediatypes=true" in output
-    assert "steps.execution-mode.outputs.use-native == 'true' && ',registry.insecure=true'" in output
+    assert "steps.execution-mode.outputs.use-native == 'true' && ',registry.insecure=true'" in build
 
 
 def test_exports_are_sequential_and_each_manifest_is_verified():
