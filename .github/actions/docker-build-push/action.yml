@@ -116,8 +116,9 @@ inputs:
     description: |
       Select the Docker build execution mode.
       - 'auto' (default): ARC runners use the native remote BuildKit workers for
-        linux/amd64 and linux/arm64; other runners keep the portable local/QEMU path.
-      - 'true': force native remote BuildKit.
+        linux/amd64 and linux/arm64 for pushes, or a single runner-native platform
+        (including an empty platform input) for builds without push.
+      - 'true': request native remote BuildKit (same single-platform limit without push).
       - 'false': force the legacy local docker-container/QEMU path.
       Native mode avoids QEMU emulation and the per-job binfmt image pull entirely.
       Requires buildkitd-amd64/buildkitd-arm64 in arc-system.
@@ -138,7 +139,7 @@ outputs:
     value: ${{ steps.cache-export.outputs.exported }}
   digest:
     description: "Built image digest"
-    value: ${{ steps.build.outputs.digest || steps.build-retry.outputs.digest }}
+    value: ${{ inputs.push != 'true' && steps.build-retry.outputs.digest || steps.build.outputs.digest || steps.build-retry.outputs.digest }}
   image-full-name:
     description: "Full image name with tag"
     value: ${{ steps.meta.outputs.full-name }}
@@ -203,8 +204,24 @@ runs:
             ;;
         esac
 
+        case "$(uname -m)" in
+          x86_64) native_platform="linux/amd64" ;;
+          aarch64|arm64) native_platform="linux/arm64" ;;
+          *) native_platform="" ;;
+        esac
+        echo "native-platform=$native_platform" >> "$GITHUB_OUTPUT"
+
         use_native=false
-        if [ "$NATIVE_MULTIARCH" = "true" ]; then
+        if [ "$PUSH_IMAGE" != "true" ]; then
+          # Docker's load exporter needs one platform. Preserve the existing
+          # local validation path for multi-platform or foreign requests.
+          target="$(echo "$REQUESTED_PLATFORMS" | xargs)"
+          if [ -n "$native_platform" ] && { [ -z "$target" ] || [ "$target" = "$native_platform" ]; }; then
+            if [ "$NATIVE_MULTIARCH" = "true" ] || { [ "$NATIVE_MULTIARCH" = "auto" ] && [[ "$RUNNER_NAME" == arc-runner-* ]]; }; then
+              use_native=true
+            fi
+          fi
+        elif [ "$NATIVE_MULTIARCH" = "true" ]; then
           use_native=true
         elif [ "$NATIVE_MULTIARCH" = "auto" ] && [ "$PUSH_IMAGE" = "true" ] && [[ "$RUNNER_NAME" == arc-runner-* ]]; then
           supported=true
@@ -229,12 +246,6 @@ runs:
           echo "Using native remote BuildKit workers; QEMU setup disabled."
           exit 0
         fi
-
-        case "$(uname -m)" in
-          x86_64) native_platform="linux/amd64" ;;
-          aarch64|arm64) native_platform="linux/arm64" ;;
-          *) native_platform="" ;;
-        esac
 
         needs_qemu=false
         qemu_preinstalled=true
@@ -264,7 +275,6 @@ runs:
           qemu_preinstalled=false
         fi
 
-        echo "native-platform=$native_platform" >> "$GITHUB_OUTPUT"
         echo "needs-qemu=$needs_qemu" >> "$GITHUB_OUTPUT"
         echo "qemu-preinstalled=$qemu_preinstalled" >> "$GITHUB_OUTPUT"
         if [ "$qemu_preinstalled" = "true" ]; then
@@ -291,24 +301,38 @@ runs:
         echo "config-file=${CONFIG}" >> "$GITHUB_OUTPUT"
         cat "$CONFIG"
 
-    - name: Set up Docker Buildx
-      if: steps.execution-mode.outputs.use-native != 'true'
-      uses: docker/setup-buildx-action@v4
-      with:
-        driver-opts: image=moby/buildkit:buildx-stable-1
-        buildkitd-config: ${{ inputs.registry-plain-http == 'true' && steps.plain-http.outputs.config-file || '' }}
-
     # Native multi-arch: one remote BuildKit node per arch (no QEMU). buildx routes
     # linux/amd64 -> amd64 node, linux/arm64 -> arm64 node (native hardware).
     - name: Set up native multi-arch Buildx (remote BuildKit)
+      id: native-setup
       if: steps.execution-mode.outputs.use-native == 'true'
+      continue-on-error: ${{ inputs.push != 'true' }}
       shell: bash
       env:
+        PUSH_IMAGE: ${{ inputs.push }}
+        NATIVE_PLATFORM: ${{ steps.execution-mode.outputs.native-platform }}
         REQUESTED_PLATFORMS: ${{ inputs.platforms }}
         BUILDKIT_AMD64_ENDPOINT: ${{ inputs.buildkit-amd64-endpoint }}
         BUILDKIT_ARM64_ENDPOINT: ${{ inputs.buildkit-arm64-endpoint }}
       run: |
         set -euo pipefail
+        if [ "$PUSH_IMAGE" != "true" ]; then
+          case "$NATIVE_PLATFORM" in
+            linux/amd64) endpoint="$BUILDKIT_AMD64_ENDPOINT" ;;
+            linux/arm64) endpoint="$BUILDKIT_ARM64_ENDPOINT" ;;
+            *) exit 1 ;;
+          esac
+          # A single remote node supports --load into the runner's Docker.
+          # Bound setup latency so an unavailable worker cannot consume the job.
+          if ! timeout 30s docker buildx create --name native --driver remote \
+              --platform "$NATIVE_PLATFORM" "$endpoint" ||
+             ! timeout 30s docker buildx inspect --bootstrap native; then
+            echo "::warning::Remote BuildKit unavailable; falling back to local Docker Buildx."
+            exit 1
+          fi
+          exit 0
+        fi
+
         created=false
         IFS=',' read -ra targets <<< "$REQUESTED_PLATFORMS"
         for target in "${targets[@]}"; do
@@ -348,6 +372,14 @@ runs:
         fi
         docker buildx use native
         docker buildx inspect --bootstrap native
+
+    - name: Set up Docker Buildx
+      id: local-setup
+      if: steps.execution-mode.outputs.use-native != 'true' || steps.native-setup.outcome == 'failure'
+      uses: docker/setup-buildx-action@v4
+      with:
+        driver-opts: image=moby/buildkit:buildx-stable-1
+        buildkitd-config: ${{ inputs.registry-plain-http == 'true' && steps.plain-http.outputs.config-file || '' }}
 
     # Log in whenever creds are provided (not only when pushing) so the registry
     # build cache (cache-from/cache-to type=registry) can authenticate on CI
@@ -425,21 +457,21 @@ runs:
       env:
         CACHE_IMAGE: ${{ inputs.image-name }}
         CACHE_SCOPE: ${{ inputs.cache-scope }}
-        CACHE_PLATFORMS: ${{ inputs.platforms }}
+        CACHE_PLATFORMS: ${{ inputs.push != 'true' && steps.execution-mode.outputs.native-platform || inputs.platforms }}
       run: python3 "$GITHUB_ACTION_PATH/cache.py" plan
 
     - name: Build and push Docker image
       id: build
-      continue-on-error: ${{ steps.execution-mode.outputs.use-native == 'true' }}
+      continue-on-error: ${{ steps.execution-mode.outputs.use-native == 'true' && steps.native-setup.outcome == 'success' }}
       uses: docker/build-push-action@v7
       with:
         # Use the native remote builder when enabled; otherwise the default
         # (docker-container) builder from setup-buildx-action above.
-        builder: ${{ steps.execution-mode.outputs.use-native == 'true' && 'native' || '' }}
+        builder: ${{ steps.execution-mode.outputs.use-native == 'true' && steps.native-setup.outcome == 'success' && 'native' || steps.local-setup.outputs.name }}
         context: ${{ inputs.context }}
         file: ${{ inputs.dockerfile }}
         target: ${{ inputs.dockerfile-target || '' }}
-        platforms: ${{ inputs.push == 'true' && inputs.platforms || '' }}
+        platforms: ${{ inputs.push == 'true' && inputs.platforms || (steps.native-setup.outcome == 'success' && steps.execution-mode.outputs.native-platform) || '' }}
         push: ${{ inputs.push }}
         load: ${{ inputs.push != 'true' }}
         # Plain-HTTP registry + push + native-multiarch ONLY: `registry.insecure=true`
@@ -469,12 +501,25 @@ runs:
         sbom: ${{ inputs.sbom }}
         provenance: ${{ inputs.provenance == 'true' && 'mode=max' || 'false' }}
 
+    - name: Warn and fall back after remote validation build failure
+      if: inputs.push != 'true' && steps.native-setup.outcome == 'success' && steps.build.outcome == 'failure'
+      shell: bash
+      run: echo "::warning::Remote BuildKit validation build failed; retrying with local Docker Buildx."
+
+    - name: Set up local Buildx for validation retry
+      id: local-retry-setup
+      if: inputs.push != 'true' && steps.native-setup.outcome == 'success' && steps.build.outcome == 'failure'
+      uses: docker/setup-buildx-action@v4
+      with:
+        driver-opts: image=moby/buildkit:buildx-stable-1
+        buildkitd-config: ${{ inputs.registry-plain-http == 'true' && steps.plain-http.outputs.config-file || '' }}
+
     - name: Retry native remote BuildKit once
       id: build-retry
-      if: steps.execution-mode.outputs.use-native == 'true' && steps.build.outcome == 'failure'
+      if: steps.execution-mode.outputs.use-native == 'true' && steps.native-setup.outcome == 'success' && steps.build.outcome == 'failure'
       uses: docker/build-push-action@v7
       with:
-        builder: native
+        builder: ${{ inputs.push == 'true' && 'native' || steps.local-retry-setup.outputs.name }}
         context: ${{ inputs.context }}
         file: ${{ inputs.dockerfile }}
         target: ${{ inputs.dockerfile-target || '' }}
@@ -490,7 +535,7 @@ runs:
         provenance: ${{ inputs.provenance == 'true' && 'mode=max' || 'false' }}
 
     - name: Enforce native Docker build result
-      if: failure() && steps.execution-mode.outputs.use-native == 'true' && steps.build.outcome == 'failure' && steps.build-retry.outcome != 'success'
+      if: failure() && inputs.push == 'true' && steps.execution-mode.outputs.use-native == 'true' && steps.build.outcome == 'failure' && steps.build-retry.outcome != 'success'
       shell: bash
       run: |
         echo "::error::Remote BuildKit build failed twice; refusing to hide a persistent build failure."
