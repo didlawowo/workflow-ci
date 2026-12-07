@@ -78,9 +78,11 @@ def test_pushed_images_are_zstd_and_insecure_only_on_native_plain_http():
         output = next(line for line in step.splitlines() if line.strip().startswith("outputs:"))
         assert "compression=zstd,force-compression=true,oci-mediatypes=true" in output
     # The retry step only runs on the native builder; the main step must gate
-    # registry.insecure itself so it never reaches docker-container.
+    # registry.insecure itself so it never reaches docker-container, and the
+    # single-node remote builder carries http = true server-side (no insecure
+    # attribute on its image export).
     build = action.split("    - name: Build and push Docker image\n", 1)[1].split("    - name:", 1)[0]
-    assert "steps.execution-mode.outputs.use-native == 'true' && ',registry.insecure=true'" in build
+    assert "steps.execution-mode.outputs.use-native == 'true' && steps.native-setup.outcome == 'success' && steps.execution-mode.outputs.single-node != 'true' && ',registry.insecure=true'" in build
 
 
 def test_exports_are_sequential_and_each_manifest_is_verified():

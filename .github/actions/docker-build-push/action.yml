@@ -115,9 +115,14 @@ inputs:
   native-multiarch:
     description: |
       Select the Docker build execution mode.
-      - 'auto' (default): ARC runners use the native remote BuildKit workers for
-        linux/amd64 and linux/arm64; other runners keep the portable local/QEMU path.
-      - 'true': force native remote BuildKit.
+      - 'auto' (default): ARC runners use remote BuildKit workers.
+        Trusted builds (push, release, schedule or workflow_dispatch on the default
+        branch or a tag) use the release workers: linux/amd64 and linux/arm64 for
+        pushes, or the runner-native platform for builds without push.
+        Untrusted builds (pull requests, other branches, previews) only ever use
+        buildkit-untrusted-amd64-endpoint, for a single linux/amd64 platform, and
+        never in forks or public repositories (local path instead).
+      - 'true': request remote BuildKit (same trust and platform rules).
       - 'false': force the legacy local docker-container/QEMU path.
       Native mode avoids QEMU emulation and the per-job binfmt image pull entirely.
       Requires buildkitd-amd64/buildkitd-arm64 in arc-system.
@@ -131,6 +136,13 @@ inputs:
     description: "Remote BuildKit endpoint for linux/arm64 (native-multiarch=true)."
     required: false
     default: "tcp://buildkitd-arm64.arc-system.svc.cluster.local:1234"
+  buildkit-untrusted-amd64-endpoint:
+    description: |
+      Remote BuildKit endpoint for UNTRUSTED builds (pull requests, branches other
+      than the default branch, previews). Its cache is never read by a release:
+      untrusted code must not reach the release workers (continuous-delivery#2861).
+    required: false
+    default: "tcp://buildkitd-pr.arc-system.svc.cluster.local:1234"
 
 outputs:
   cache-exported:
@@ -138,7 +150,7 @@ outputs:
     value: ${{ steps.cache-export.outputs.exported }}
   digest:
     description: "Built image digest"
-    value: ${{ steps.build.outputs.digest || steps.build-retry.outputs.digest }}
+    value: ${{ steps.execution-mode.outputs.single-node == 'true' && steps.build-retry.outputs.digest || steps.build.outputs.digest || steps.build-retry.outputs.digest }}
   image-full-name:
     description: "Full image name with tag"
     value: ${{ steps.meta.outputs.full-name }}
@@ -192,6 +204,14 @@ runs:
         PUSH_IMAGE: ${{ inputs.push }}
         NATIVE_MULTIARCH: ${{ inputs.native-multiarch }}
         RUNNER_NAME: ${{ runner.name }}
+        EVENT_NAME: ${{ github.event_name }}
+        GIT_REF: ${{ github.ref }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        REPO_PRIVATE: ${{ github.event.repository.private }}
+        HEAD_FORK: ${{ github.event.pull_request.head.repo.fork }}
+        BUILDKIT_AMD64_ENDPOINT: ${{ inputs.buildkit-amd64-endpoint }}
+        BUILDKIT_ARM64_ENDPOINT: ${{ inputs.buildkit-arm64-endpoint }}
+        BUILDKIT_UNTRUSTED_AMD64_ENDPOINT: ${{ inputs.buildkit-untrusted-amd64-endpoint }}
       run: |
         set -euo pipefail
 
@@ -203,8 +223,64 @@ runs:
             ;;
         esac
 
+        case "$(uname -m)" in
+          x86_64) native_platform="linux/amd64" ;;
+          aarch64|arm64) native_platform="linux/arm64" ;;
+          *) native_platform="" ;;
+        esac
+        echo "native-platform=$native_platform" >> "$GITHUB_OUTPUT"
+
+        # Trust of the ref, not of the push flag: previews and manual runs on a
+        # branch push too, and their code is not reviewed. Untrusted code must
+        # never run on the release workers, whose cache mounts are shared by
+        # every repository's releases (continuous-delivery#2861).
+        trust=untrusted
+        case "$EVENT_NAME" in
+          schedule)
+            # GitHub only runs schedules on the default branch, and the schedule
+            # payload carries no `repository` object (default_branch is empty).
+            [[ "$GIT_REF" == refs/heads/* ]] && trust=trusted
+            ;;
+          push|release|workflow_dispatch)
+            if { [ -n "$DEFAULT_BRANCH" ] && [ "$GIT_REF" = "refs/heads/$DEFAULT_BRANCH" ]; } \
+               || [[ "$GIT_REF" == refs/tags/* ]]; then
+              trust=trusted
+            fi
+            ;;
+        esac
+        echo "trust=$trust" >> "$GITHUB_OUTPUT"
+
+        wants_remote=false
+        if [ "$NATIVE_MULTIARCH" = "true" ] || { [ "$NATIVE_MULTIARCH" = "auto" ] && [[ "$RUNNER_NAME" == arc-runner-* ]]; }; then
+          wants_remote=true
+        fi
+
         use_native=false
-        if [ "$NATIVE_MULTIARCH" = "true" ]; then
+        single_node=false
+        remote_endpoint=""
+        target="$(echo "$REQUESTED_PLATFORMS" | xargs)"
+        if [ "$trust" = "untrusted" ]; then
+          # One untrusted worker, amd64 only. Forks and public repositories
+          # never reach a remote worker.
+          if [ "$wants_remote" = "true" ] && [ "$native_platform" = "linux/amd64" ] \
+             && { [ -z "$target" ] || [ "$target" = "linux/amd64" ]; } \
+             && [ "$REPO_PRIVATE" = "true" ] && [ "$HEAD_FORK" != "true" ]; then
+            use_native=true
+            single_node=true
+            remote_endpoint="$BUILDKIT_UNTRUSTED_AMD64_ENDPOINT"
+          fi
+        elif [ "$PUSH_IMAGE" != "true" ]; then
+          # Docker's load exporter needs one platform. Preserve the existing
+          # local validation path for multi-platform or foreign requests.
+          if [ "$wants_remote" = "true" ] && [ -n "$native_platform" ] && { [ -z "$target" ] || [ "$target" = "$native_platform" ]; }; then
+            use_native=true
+            single_node=true
+            case "$native_platform" in
+              linux/amd64) remote_endpoint="$BUILDKIT_AMD64_ENDPOINT" ;;
+              linux/arm64) remote_endpoint="$BUILDKIT_ARM64_ENDPOINT" ;;
+            esac
+          fi
+        elif [ "$NATIVE_MULTIARCH" = "true" ]; then
           use_native=true
         elif [ "$NATIVE_MULTIARCH" = "auto" ] && [ "$PUSH_IMAGE" = "true" ] && [[ "$RUNNER_NAME" == arc-runner-* ]]; then
           supported=true
@@ -222,6 +298,8 @@ runs:
         fi
 
         echo "use-native=$use_native" >> "$GITHUB_OUTPUT"
+        echo "single-node=$single_node" >> "$GITHUB_OUTPUT"
+        echo "remote-endpoint=$remote_endpoint" >> "$GITHUB_OUTPUT"
 
         if [ "$use_native" = "true" ]; then
           echo "needs-qemu=false" >> "$GITHUB_OUTPUT"
@@ -229,12 +307,6 @@ runs:
           echo "Using native remote BuildKit workers; QEMU setup disabled."
           exit 0
         fi
-
-        case "$(uname -m)" in
-          x86_64) native_platform="linux/amd64" ;;
-          aarch64|arm64) native_platform="linux/arm64" ;;
-          *) native_platform="" ;;
-        esac
 
         needs_qemu=false
         qemu_preinstalled=true
@@ -264,7 +336,6 @@ runs:
           qemu_preinstalled=false
         fi
 
-        echo "native-platform=$native_platform" >> "$GITHUB_OUTPUT"
         echo "needs-qemu=$needs_qemu" >> "$GITHUB_OUTPUT"
         echo "qemu-preinstalled=$qemu_preinstalled" >> "$GITHUB_OUTPUT"
         if [ "$qemu_preinstalled" = "true" ]; then
@@ -291,24 +362,37 @@ runs:
         echo "config-file=${CONFIG}" >> "$GITHUB_OUTPUT"
         cat "$CONFIG"
 
-    - name: Set up Docker Buildx
-      if: steps.execution-mode.outputs.use-native != 'true'
-      uses: docker/setup-buildx-action@v4
-      with:
-        driver-opts: image=moby/buildkit:buildx-stable-1
-        buildkitd-config: ${{ inputs.registry-plain-http == 'true' && steps.plain-http.outputs.config-file || '' }}
-
     # Native multi-arch: one remote BuildKit node per arch (no QEMU). buildx routes
     # linux/amd64 -> amd64 node, linux/arm64 -> arm64 node (native hardware).
     - name: Set up native multi-arch Buildx (remote BuildKit)
+      id: native-setup
       if: steps.execution-mode.outputs.use-native == 'true'
+      continue-on-error: ${{ steps.execution-mode.outputs.single-node == 'true' }}
       shell: bash
       env:
+        SINGLE_NODE: ${{ steps.execution-mode.outputs.single-node }}
+        REMOTE_ENDPOINT: ${{ steps.execution-mode.outputs.remote-endpoint }}
+        NATIVE_PLATFORM: ${{ steps.execution-mode.outputs.native-platform }}
         REQUESTED_PLATFORMS: ${{ inputs.platforms }}
         BUILDKIT_AMD64_ENDPOINT: ${{ inputs.buildkit-amd64-endpoint }}
         BUILDKIT_ARM64_ENDPOINT: ${{ inputs.buildkit-arm64-endpoint }}
       run: |
         set -euo pipefail
+        if [ "$SINGLE_NODE" = "true" ]; then
+          # The endpoint comes from the trust decision; it is never rebuilt here.
+          endpoint="$REMOTE_ENDPOINT"
+          [ -n "$endpoint" ] && [ -n "$NATIVE_PLATFORM" ] || exit 1
+          # A single remote node supports --load into the runner's Docker.
+          # Bound setup latency so an unavailable worker cannot consume the job.
+          if ! timeout 30s docker buildx create --name native --driver remote \
+              --platform "$NATIVE_PLATFORM" "$endpoint" ||
+             ! timeout 30s docker buildx inspect --bootstrap native; then
+            echo "::warning::Remote BuildKit unavailable; falling back to local Docker Buildx."
+            exit 1
+          fi
+          exit 0
+        fi
+
         created=false
         IFS=',' read -ra targets <<< "$REQUESTED_PLATFORMS"
         for target in "${targets[@]}"; do
@@ -348,6 +432,14 @@ runs:
         fi
         docker buildx use native
         docker buildx inspect --bootstrap native
+
+    - name: Set up Docker Buildx
+      id: local-setup
+      if: steps.execution-mode.outputs.use-native != 'true' || steps.native-setup.outcome == 'failure'
+      uses: docker/setup-buildx-action@v4
+      with:
+        driver-opts: image=moby/buildkit:buildx-stable-1
+        buildkitd-config: ${{ inputs.registry-plain-http == 'true' && steps.plain-http.outputs.config-file || '' }}
 
     # Log in whenever creds are provided (not only when pushing) so the registry
     # build cache (cache-from/cache-to type=registry) can authenticate on CI
@@ -425,21 +517,21 @@ runs:
       env:
         CACHE_IMAGE: ${{ inputs.image-name }}
         CACHE_SCOPE: ${{ inputs.cache-scope }}
-        CACHE_PLATFORMS: ${{ inputs.platforms }}
+        CACHE_PLATFORMS: ${{ steps.execution-mode.outputs.single-node == 'true' && steps.execution-mode.outputs.native-platform || inputs.platforms }}
       run: python3 "$GITHUB_ACTION_PATH/cache.py" plan
 
     - name: Build and push Docker image
       id: build
-      continue-on-error: ${{ steps.execution-mode.outputs.use-native == 'true' }}
+      continue-on-error: ${{ steps.execution-mode.outputs.use-native == 'true' && steps.native-setup.outcome == 'success' }}
       uses: docker/build-push-action@v7
       with:
         # Use the native remote builder when enabled; otherwise the default
         # (docker-container) builder from setup-buildx-action above.
-        builder: ${{ steps.execution-mode.outputs.use-native == 'true' && 'native' || '' }}
+        builder: ${{ steps.execution-mode.outputs.use-native == 'true' && steps.native-setup.outcome == 'success' && 'native' || steps.local-setup.outputs.name }}
         context: ${{ inputs.context }}
         file: ${{ inputs.dockerfile }}
         target: ${{ inputs.dockerfile-target || '' }}
-        platforms: ${{ inputs.push == 'true' && inputs.platforms || '' }}
+        platforms: ${{ inputs.push == 'true' && inputs.platforms || (steps.native-setup.outcome == 'success' && steps.execution-mode.outputs.native-platform) || '' }}
         push: ${{ inputs.push }}
         load: ${{ inputs.push != 'true' }}
         # Plain-HTTP registry + push + native-multiarch ONLY: `registry.insecure=true`
@@ -462,7 +554,7 @@ runs:
         # smaller blobs in oci-storage, faster pulls by containerd (CD#2857,
         # validated by docker-build#291). Docker < 23 / containerd < 1.5 cannot
         # pull zstd layers.
-        outputs: ${{ inputs.push == 'true' && format('type=image,push=true{0},compression=zstd,force-compression=true,oci-mediatypes=true', inputs.registry-plain-http == 'true' && steps.execution-mode.outputs.use-native == 'true' && ',registry.insecure=true' || '') || '' }}
+        outputs: ${{ inputs.push == 'true' && format('type=image,push=true{0},compression=zstd,force-compression=true,oci-mediatypes=true', inputs.registry-plain-http == 'true' && steps.execution-mode.outputs.use-native == 'true' && steps.native-setup.outcome == 'success' && steps.execution-mode.outputs.single-node != 'true' && ',registry.insecure=true' || '') || '' }}
         tags: ${{ steps.meta.outputs.tags }}
         labels: ${{ inputs.labels }}
         build-args: ${{ inputs.build-args }}
@@ -473,19 +565,32 @@ runs:
         sbom: ${{ inputs.sbom }}
         provenance: ${{ inputs.provenance == 'true' && 'mode=max' || 'false' }}
 
+    - name: Warn and fall back after remote validation build failure
+      if: steps.execution-mode.outputs.single-node == 'true' && steps.native-setup.outcome == 'success' && steps.build.outcome == 'failure'
+      shell: bash
+      run: echo "::warning::Remote BuildKit validation build failed; retrying with local Docker Buildx."
+
+    - name: Set up local Buildx for validation retry
+      id: local-retry-setup
+      if: steps.execution-mode.outputs.single-node == 'true' && steps.native-setup.outcome == 'success' && steps.build.outcome == 'failure'
+      uses: docker/setup-buildx-action@v4
+      with:
+        driver-opts: image=moby/buildkit:buildx-stable-1
+        buildkitd-config: ${{ inputs.registry-plain-http == 'true' && steps.plain-http.outputs.config-file || '' }}
+
     - name: Retry native remote BuildKit once
       id: build-retry
-      if: steps.execution-mode.outputs.use-native == 'true' && steps.build.outcome == 'failure'
+      if: steps.execution-mode.outputs.use-native == 'true' && steps.native-setup.outcome == 'success' && steps.build.outcome == 'failure'
       uses: docker/build-push-action@v7
       with:
-        builder: native
+        builder: ${{ steps.execution-mode.outputs.single-node != 'true' && 'native' || steps.local-retry-setup.outputs.name }}
         context: ${{ inputs.context }}
         file: ${{ inputs.dockerfile }}
         target: ${{ inputs.dockerfile-target || '' }}
         platforms: ${{ inputs.push == 'true' && inputs.platforms || '' }}
         push: ${{ inputs.push }}
         load: ${{ inputs.push != 'true' }}
-        outputs: ${{ inputs.push == 'true' && format('type=image,push=true{0},compression=zstd,force-compression=true,oci-mediatypes=true', inputs.registry-plain-http == 'true' && ',registry.insecure=true' || '') || '' }}
+        outputs: ${{ inputs.push == 'true' && format('type=image,push=true{0},compression=zstd,force-compression=true,oci-mediatypes=true', inputs.registry-plain-http == 'true' && steps.execution-mode.outputs.single-node != 'true' && ',registry.insecure=true' || '') || '' }}
         tags: ${{ steps.meta.outputs.tags }}
         labels: ${{ inputs.labels }}
         build-args: ${{ inputs.build-args }}
@@ -494,7 +599,7 @@ runs:
         provenance: ${{ inputs.provenance == 'true' && 'mode=max' || 'false' }}
 
     - name: Enforce native Docker build result
-      if: failure() && steps.execution-mode.outputs.use-native == 'true' && steps.build.outcome == 'failure' && steps.build-retry.outcome != 'success'
+      if: failure() && steps.execution-mode.outputs.single-node != 'true' && steps.execution-mode.outputs.use-native == 'true' && steps.build.outcome == 'failure' && steps.build-retry.outcome != 'success'
       shell: bash
       run: |
         echo "::error::Remote BuildKit build failed twice; refusing to hide a persistent build failure."
@@ -502,7 +607,9 @@ runs:
 
     - name: Export and verify registry caches
       id: cache-export
-      if: inputs.push == 'true'
+      # Untrusted builds (previews, branches) read the release cache but never
+      # write it: a cache they wrote would be imported by the next release.
+      if: inputs.push == 'true' && steps.execution-mode.outputs.trust == 'trusted'
       shell: bash
       env:
         CACHE_IMAGE: ${{ inputs.image-name }}
