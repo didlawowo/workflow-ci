@@ -68,6 +68,21 @@ def test_command_preserves_build_inputs_without_shell_interpolation():
     assert "org.example.version=1" in cmd
     assert cmd[-2:] == ["--", "context with spaces"]
     assert "ignore-error=false" in cmd[cmd.index("--cache-to") + 1]
+    assert "compression=zstd" in cmd[cmd.index("--cache-to") + 1]
+
+
+def test_pushed_images_are_zstd_and_insecure_only_on_native_plain_http():
+    action = (ROOT / ".github/actions/docker-build-push/action.yml").read_text()
+    for name in ("Build and push Docker image", "Retry native remote BuildKit once"):
+        step = action.split("    - name: " + name + "\n", 1)[1].split("    - name:", 1)[0]
+        output = next(line for line in step.splitlines() if line.strip().startswith("outputs:"))
+        assert "compression=zstd,force-compression=true,oci-mediatypes=true" in output
+    # The retry step only runs on the native builder; the main step must gate
+    # registry.insecure itself so it never reaches docker-container, and the
+    # single-node remote builder carries http = true server-side (no insecure
+    # attribute on its image export).
+    build = action.split("    - name: Build and push Docker image\n", 1)[1].split("    - name:", 1)[0]
+    assert "steps.execution-mode.outputs.use-native == 'true' && steps.native-setup.outcome == 'success' && steps.execution-mode.outputs.single-node != 'true' && ',registry.insecure=true'" in build
 
 
 def test_exports_are_sequential_and_each_manifest_is_verified():
