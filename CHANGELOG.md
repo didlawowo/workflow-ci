@@ -4,6 +4,13 @@ All notable changes to this project are documented here.
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 and follows the [Conventional Commits](https://www.conventionalcommits.org) spec.
 
+## [1.28.0] - 2026-12-07
+
+### Features
+
+- *(docker-build-push)* Persistent native BuildKit for non-push CI builds (#342)
+
+
 ## [1.27.0] - 2026-12-06
 
 ### Features
