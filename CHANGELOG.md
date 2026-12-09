@@ -4,6 +4,13 @@ All notable changes to this project are documented here.
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 and follows the [Conventional Commits](https://www.conventionalcommits.org) spec.
 
+## [1.28.1] - 2026-12-09
+
+### Bug Fixes
+
+- *(mutation)* Campagnes depth=high refusées « Missing, duplicate or extra equivalence proof » (#344)
+
+
 ## [1.28.0] - 2026-12-07
 
 ### Features
