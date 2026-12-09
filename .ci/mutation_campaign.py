@@ -204,15 +204,17 @@ def aggregate(
         base,
         head,
     )
-    # All campaign proofs have already been checked above. The ordinary PR
-    # verifier expects exactly the survivors in changed functions, so give it
-    # only that subset without changing campaign-wide diagnostics or counts.
+    # All campaign proofs have already been checked above. The PR verifier
+    # recomputes its scope with the campaign depth and requires a proof for
+    # every survivor of that scope, so scope the review with the same depth
+    # passed to validate below; a narrower filter would drop survivors the
+    # verifier still demands (deep campaigns over unchanged functions).
     targets = (
         mutation_targets(
             project(repo, directory),
             base,
             head,
-            depth="medium",
+            depth=depth,
             source_root=project(trusted, directory),
         )
         if reviewed

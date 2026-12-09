@@ -360,3 +360,72 @@ def test_complete_campaign_accepts_audited_survivors_inside_and_outside_pr_scope
     assert result["reviewed_equivalents"] == sorted(keys)
     assert result["stats"]["survived"] == 2
     assert result["raw_stats"]["survived"] == 2
+
+
+@pytest.mark.parametrize("fault", [None, "outside_mutant", "unreviewed"])
+def test_deep_campaign_keeps_unchanged_function_survivors_in_verifier_scope(
+    complete, fault
+):
+    # A depth-high campaign mutates every function of a changed module, and
+    # the PR verifier recomputes that same scope. Proofs for survivors of
+    # unchanged functions must therefore reach the verifier, while altered
+    # or unapproved proofs stay rejected.
+    plan, fragments, repo, trusted, base, head = complete
+    evidence = importlib.import_module("mutation_evidence")
+    ledger = {}
+    keys = ("core.x_run__mutmut_0", "core.x_untouched__mutmut_1")
+    for key in keys:
+        name = key.rsplit(".", 1)[1]
+        mutant = f"def {name}(value):\n    return value + 3\n"
+        digest = evidence.digest_function(mutant, name)
+        entry = {
+            "source": "src/core.py",
+            "source_sha256": plan["sources"]["src/core.py"],
+            "mutant_sha256": digest,
+            "reason": "Individually audited in protected policy",
+        }
+        ledger[key] = entry
+        plan["mutants"][key] = {"source": "src/core.py", "mutant_sha256": digest}
+        fragment = fragments[campaign.partition(key, 3)]
+        previous = fragment["mutants"].get(key)
+        if previous:
+            fragment["stats"][previous["status"]] -= 1
+        else:
+            fragment["stats"]["total"] += 1
+        fragment["stats"]["survived"] += 1
+        fragment["mutants"][key] = {"status": "survived", "mutant_sha256": digest}
+        review = fragment.setdefault(
+            "review",
+            {
+                "base_sha": base,
+                "head_sha": head,
+                "reviewed_equivalents": [],
+                "mutants": {},
+            },
+        )
+        review["reviewed_equivalents"].append(key)
+        review["mutants"][key] = {**entry, "mutant_source": mutant}
+    (trusted / ".ci").mkdir()
+    (trusted / ".ci/mutation-equivalents.json").write_text(json.dumps(ledger))
+    for fragment in fragments:
+        fragment["plan_sha256"] = campaign.plan_digest(plan)
+    outside = keys[1]
+    proof = fragments[campaign.partition(outside, 3)]["review"]["mutants"][outside]
+    if fault == "outside_mutant":
+        proof["mutant_source"] = proof["mutant_source"].replace("+ 3", "+ 4")
+    elif fault == "unreviewed":
+        (trusted / ".ci/mutation-equivalents.json").write_text("{}")
+    if fault:
+        with pytest.raises(ValueError):
+            campaign.aggregate(
+                plan, fragments, repo, trusted, base, head, ".", "high", 3
+            )
+        return
+    result = campaign.aggregate(
+        plan, fragments, repo, trusted, base, head, ".", "high", 3
+    )
+    assert result["campaign"]["complete"] is True
+    assert result["campaign"]["expected_mutants"] == 31
+    assert result["reviewed_equivalents"] == sorted(keys)
+    assert result["stats"]["survived"] == 2
+    assert result["raw_stats"]["survived"] == 2
