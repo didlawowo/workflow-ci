@@ -43,6 +43,12 @@ def test_consumer_python_314_is_selected(tmp_path: Path) -> None:
     assert "Using Python 3.14" in result.stdout
 
 
+def test_consumer_python_315_is_selected(tmp_path: Path) -> None:
+    result = _select_python(tmp_path, "3.15\n")
+    assert result.returncode == 0, result.stderr
+    assert "Using Python 3.15" in result.stdout
+
+
 def test_legacy_consumer_keeps_312(tmp_path: Path) -> None:
     result = _select_python(tmp_path, None)
     assert result.returncode == 0, result.stderr
