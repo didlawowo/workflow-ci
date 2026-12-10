@@ -61,6 +61,13 @@ def test_consumer_python_314_is_provisioned(tmp_path: Path) -> None:
     assert "--python 3.14" in calls
 
 
+def test_consumer_python_315_is_provisioned(tmp_path: Path) -> None:
+    result, calls = _bootstrap(tmp_path, "3.15\n")
+    assert result.returncode == 0, result.stderr
+    assert "uv python install 3.15" in calls
+    assert "--python 3.15" in calls
+
+
 def test_consumer_without_python_version_keeps_312(tmp_path: Path) -> None:
     result, calls = _bootstrap(tmp_path, None)
     assert result.returncode == 0, result.stderr

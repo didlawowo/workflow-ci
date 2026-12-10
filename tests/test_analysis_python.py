@@ -25,14 +25,14 @@ def test_project_without_pin_uses_the_default(tmp_path):
     assert resolver.analysis_python(project(tmp_path)) == "3.12"
 
 
-@pytest.mark.parametrize("version", ["3.12", "3.13", "3.14"])
+@pytest.mark.parametrize("version", ["3.12", "3.13", "3.14", "3.15"])
 def test_supported_pin_is_followed(tmp_path, version):
     assert resolver.analysis_python(project(tmp_path, f"{version}\n")) == version
 
 
 @pytest.mark.parametrize(
     "content",
-    ["3.11\n", "3.15\n", "3.14.2\n", "", "\n3.14\n", " 3.14\n", "3.14\r\n", "$(id)\n"],
+    ["3.11\n", "3.16\n", "3.14.2\n", "", "\n3.14\n", " 3.14\n", "3.14\r\n", "$(id)\n"],
 )
 def test_any_other_pin_keeps_the_default(tmp_path, content):
     """Other languages and other pin forms must not fail the trusted analysis."""
