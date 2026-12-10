@@ -492,7 +492,7 @@ jobs:
             if [[ -f "$PROJECT_VERSION_FILE" ]]; then
               IFS= read -r REQUESTED_VERSION < "$PROJECT_VERSION_FILE" || true
               case "$REQUESTED_VERSION" in
-                3.12|3.13|3.14) PYTHON_VERSION="$REQUESTED_VERSION" ;;
+                3.12|3.13|3.14|3.15) PYTHON_VERSION="$REQUESTED_VERSION" ;;
                 *)
                   echo "::error::Unsupported consumer .python-version for mutation: $REQUESTED_VERSION"
                   exit 1
