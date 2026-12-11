@@ -1,0 +1,59 @@
+name: "Ruff autofix"
+description: "Compute the combined ruff check --fix and ruff format patch of a pull request, comment it, or commit it with an explicit bot token"
+
+inputs:
+  mode:
+    description: "patch (default: comment the diff and fail) or commit (apply and push with token)"
+    required: false
+    default: "patch"
+  working-directory:
+    description: "Project directory containing pyproject.toml"
+    required: false
+    default: "."
+  token:
+    description: "Bot/app token with contents: write, required by commit mode; github.token is refused because its push does not trigger CI"
+    required: false
+    default: ""
+  comment:
+    description: "Post or update the patch as a pull request comment (same-repository PR only)"
+    required: false
+    default: "true"
+  python-version:
+    description: "Python version"
+    required: false
+    default: "3.12"
+
+outputs:
+  changed:
+    description: "Whether ruff has mechanical fixes to apply"
+    value: ${{ steps.autofix.outputs.changed }}
+  patch-path:
+    description: "Absolute path of the combined patch"
+    value: ${{ steps.autofix.outputs.patch-path }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Setup Python environment
+      uses: $/.github/actions/setup-python-env
+      with:
+        python-version: ${{ inputs.python-version }}
+        install-dev: "true"
+        working-directory: ${{ inputs.working-directory }}
+
+    - name: Compute the ruff autofix patch
+      id: autofix
+      shell: bash
+      env:
+        MODE: ${{ inputs.mode }}
+        TOKEN: ${{ inputs.token }}
+        DEFAULT_TOKEN: ${{ github.token }}
+        COMMENT: ${{ inputs.comment }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        BASE_REPO: ${{ github.repository }}
+        HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        ACTION_PATH: ${{ github.action_path }}
+        WORKING_DIRECTORY: ${{ inputs.working-directory }}
+      run: bash "$ACTION_PATH/autofix.sh"
