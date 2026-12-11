@@ -1,0 +1,91 @@
+name: "Run Python Test Shard"
+description: "Run one shard of the Python test suite and upload its raw coverage, JUnit report and manifest"
+
+inputs:
+  shard:
+    description: "Shard index, 1..shard-count"
+    required: true
+  shard-count:
+    description: "Number of shards"
+    required: true
+  python-version:
+    required: false
+    default: "3.12"
+  working-directory:
+    required: false
+    default: "."
+  test-command:
+    description: "Same custom test command as the single run; it must produce junit-report-path"
+    required: false
+    default: ""
+  junit-report-path:
+    required: false
+    default: "coverage-reports/pytest-report.xml"
+  coverage-report-path:
+    required: false
+    default: "coverage-reports/coverage.xml"
+  coverage-source:
+    required: false
+    default: "src"
+
+runs:
+  using: "composite"
+  steps:
+    # The shard plugin is loaded through PYTEST_ADDOPTS, so the consumer's own
+    # test command runs unchanged; pytest-cov writes its raw data to
+    # COVERAGE_FILE, merged later with the other shards before the threshold.
+    - name: Select the test shard
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        SHARD: ${{ inputs.shard }}
+        SHARD_COUNT: ${{ inputs.shard-count }}
+        PLUGIN_DIR: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+        [[ "$SHARD_COUNT" =~ ^[0-9]+$ && "$SHARD" =~ ^[0-9]+$ ]] || {
+          echo "::error::shard and shard-count must be integers"
+          exit 1
+        }
+        results="$PWD/python-test-shard"
+        mkdir -p "$results"
+        {
+          echo "CI_TEST_SHARD=${SHARD}/${SHARD_COUNT}"
+          echo "CI_TEST_SHARD_MANIFEST=${results}/manifest-${SHARD}.json"
+          echo "COVERAGE_FILE=${results}/coverage-data-${SHARD}"
+          echo "PYTHONPATH=${PLUGIN_DIR}${PYTHONPATH:+:$PYTHONPATH}"
+          echo "PYTEST_ADDOPTS=${PYTEST_ADDOPTS:+$PYTEST_ADDOPTS }-p ci_pytest_shard"
+        } >> "$GITHUB_ENV"
+
+    - name: Run the shard
+      uses: $/.github/actions/run-python-tests
+      with:
+        python-version: ${{ inputs.python-version }}
+        working-directory: ${{ inputs.working-directory }}
+        test-command: ${{ inputs.test-command }}
+        junit-report-path: ${{ inputs.junit-report-path }}
+        coverage-report-path: ${{ inputs.coverage-report-path }}
+        coverage-source: ${{ inputs.coverage-source }}
+        upload-coverage: "false"
+        fail-on-coverage: "false"
+
+    - name: Stage shard results
+      if: always()
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        SHARD: ${{ inputs.shard }}
+        JUNIT: ${{ inputs.junit-report-path }}
+      run: |
+        set -euo pipefail
+        if [ -f "$JUNIT" ]; then cp "$JUNIT" "python-test-shard/pytest-report-${SHARD}.xml"; fi
+        ls -l python-test-shard
+
+    - name: Upload shard results
+      if: always()
+      uses: actions/upload-artifact@v6
+      with:
+        name: python-test-shard-${{ inputs.shard }}
+        path: ${{ inputs.working-directory }}/python-test-shard/
+        if-no-files-found: error
+        retention-days: 7

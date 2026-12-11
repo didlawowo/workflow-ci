@@ -105,6 +105,25 @@ Sinon, poser le label après le run initial ne déclenche aucun build → l'imag
 `pr-<n>` n'existe pas → `ImagePullBackOff` sur le pod preview. Les templates
 `ci-branch-pipeline.yml` incluent déjà ce type par défaut.
 
+## Parallel Python test shards
+
+`quality-evidence.yml` accepts an opt-in `python-test-shards` input (2 to 8). The default, 1,
+keeps the single test run inside `Independent quality execution` and starts no extra job.
+
+```yaml
+    with:
+      python-test-shards: 3
+```
+
+With a value above 1, `Python test shard <i>` jobs run the same `python-test-command` in
+parallel. A pytest plugin loaded through `PYTEST_ADDOPTS` lets every shard collect the whole
+suite and keep one test file out of N, so a collected file belongs to exactly one shard.
+`Independent quality execution` then checks that every shard succeeded and saw the same suite,
+that their files cover it with no gap and no duplicate, merges the raw coverage
+(`coverage combine`, from the consumer's locked environment) and enforces the same threshold on
+the merged report, which SonarQube reads as before. Any failed or missing shard, or an
+unsupported value, fails the trusted gate. Each shard takes one runner of the caller's queue.
+
 ## Documentation-only pull requests
 
 `quality-evidence.yml` accepts an opt-in `documentation-only-paths` input: multiline Git glob
