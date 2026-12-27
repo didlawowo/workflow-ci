@@ -18,6 +18,7 @@ import os
 import re
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 from mutation_evidence import COUNTERS, digest_function
@@ -28,6 +29,7 @@ from mutation_scope import _module_name, mutation_targets
 MUTANTS_PER_SHARD = max(1, int(os.environ.get("MUTATION_MUTANTS_PER_SHARD", "1200")))
 MAX_SHARDS = 16
 VARIANT_MARKER = "__mutmut_"
+TOP_LEVEL_DEFINITION = re.compile(r"(?:async\s+def|def|class)\b|@")
 
 
 class InventoryError(ValueError):
@@ -51,33 +53,55 @@ def variant_name(key: str) -> str:
     return name
 
 
+def _parsed_blocks(lines: list[str]) -> Iterator[tuple[int, ast.Module]]:
+    """Parse a module one group of top-level definitions at a time.
+
+    A syntax tree takes about a hundred times the size of its source, and a
+    staged file holds a full copy of a function per mutant: parsing it whole can
+    exceed the memory of the runner. A cut inside a string, a bracket or after a
+    decorator leaves a block that does not parse; the block is then extended.
+    """
+    cuts = [n for n, line in enumerate(lines) if n and TOP_LEVEL_DEFINITION.match(line)]
+    bounds = [0, *cuts, len(lines)]
+    first = 0
+    while first < len(bounds) - 1:
+        step = 1
+        while True:
+            last = min(first + step, len(bounds) - 1)
+            try:
+                tree = ast.parse("".join(lines[bounds[first] : bounds[last]]))
+                break
+            except SyntaxError:
+                if last == len(bounds) - 1:
+                    raise
+                step *= 2
+        yield bounds[first], tree
+        first = last
+
+
 def extract_variants(code: str) -> dict[str, str]:
     """Return function and class-method mutant sources inside a staged file."""
-    tree = ast.parse(code)
-    # AST columns are UTF-8 byte offsets. Split physical lines once, preserving
-    # CRLF and Unicode separators inside strings exactly like get_source_segment.
-    lines = [line.encode("utf-8") for line in io.StringIO(code, newline="")]
+    # Split physical lines once, preserving CRLF and Unicode separators inside
+    # strings exactly like get_source_segment.
+    lines = list(io.StringIO(code, newline=""))
     variants: dict[str, str] = {}
-    for node in ast.walk(tree):
-        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            continue
-        name = node.name
-        if not name.startswith(("x_", "xǁ")) or not re.search(
-            rf"{VARIANT_MARKER}\d+$", name
-        ):
-            continue
-        first, last = node.lineno - 1, node.end_lineno - 1
-        if first == last:
-            segment = lines[first][node.col_offset : node.end_col_offset]
-        else:
-            segment = b"".join(
-                [
-                    lines[first][node.col_offset :],
-                    *lines[first + 1 : last],
-                    lines[last][: node.end_col_offset],
-                ]
-            )
-        variants[name] = segment.decode("utf-8")
+    for offset, tree in _parsed_blocks(lines):
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            name = node.name
+            if not name.startswith(("x_", "xǁ")) or not re.search(
+                rf"{VARIANT_MARKER}\d+$", name
+            ):
+                continue
+            # AST columns are UTF-8 byte offsets.
+            segment = [
+                line.encode("utf-8")
+                for line in lines[offset + node.lineno - 1 : offset + node.end_lineno]
+            ]
+            segment[-1] = segment[-1][: node.end_col_offset]
+            segment[0] = segment[0][node.col_offset :]
+            variants[name] = b"".join(segment).decode("utf-8")
     return variants
 
 

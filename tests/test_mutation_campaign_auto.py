@@ -380,6 +380,15 @@ def test_variant_proofs_preserve_exact_ast_source(newline):
     assert inventory.extract_variants(code) == expected
 
 
+def test_extract_variants_should_survive_definitions_inside_strings_and_brackets():
+    fake = 'T = """\ndef x_fake__mutmut_1(): pass\n@decorator\nclass Fake: pass\n"""\n'
+    body = 'def x_f__mutmut_1():\n    return """\ndef y(): 1\n"""'
+    code = f"{fake}@wraps(\nx\n)\n{body}\nZ = (\n1)\n{fake}"
+    assert inventory.extract_variants(code) == {"x_f__mutmut_1": body}
+    with pytest.raises(SyntaxError):
+        inventory.extract_variants(fake + "def x_f__mutmut_1(:\n    pass\n")
+
+
 def test_survivor_proofs_extract_each_file_once_and_fail_on_missing_variant(
     tmp_path, monkeypatch
 ):
