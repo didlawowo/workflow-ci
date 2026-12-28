@@ -83,7 +83,11 @@ jobs:
           POSTGRES_HOST_AUTH_METHOD: trust
         ports:
           - 5432/tcp
+        # The image has no init: its server is process 1 and adopts orphans. A
+        # health probe killed by its timeout leaves one, and the server takes its
+        # exit code 2 for a crash of its own and restarts, losing every session.
         options: >-
+          --init
           --health-cmd "pg_isready -U postgres"
           --health-interval 2s
           --health-timeout 3s
