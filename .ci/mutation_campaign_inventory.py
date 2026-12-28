@@ -224,6 +224,13 @@ def plan(
                     raise InventoryError(
                         f"Mutmut staging did not expose mutant source: {key}"
                     )
+                if key in mutants:
+                    # Two source roots can expose the same module name. Keeping
+                    # one of them would leave the other changed file untested.
+                    raise InventoryError(
+                        f"Duplicate mutant identity {key}: "
+                        f"{mutants[key]['source']} and {relative}"
+                    )
                 mutants[key] = {
                     "source": relative,
                     "mutant_sha256": digest_function(variants[name], name),

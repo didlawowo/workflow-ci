@@ -279,6 +279,34 @@ def test_real_campaign_executes_colocated_tests_without_mutating_them(tmp_path, 
     assert fragment["stats"]["survived"] == 0
 
 
+@pytest.mark.skipif(not HAVE_MUTMUT, reason="mutmut is not provisioned")
+@pytest.mark.parametrize("depth", ["medium", "high"])
+def test_plan_should_reject_two_roots_exposing_the_same_module(tmp_path, depth):
+    repo, _, base = _git_repo(tmp_path)
+    (repo / "pyproject.toml").write_text('[tool.mutmut]\nsource_paths=["pkg","src"]\n')
+    (repo / "pkg").mkdir()
+    (repo / "pkg" / "core.py").write_text("def calc(a, b):\n    return a * b\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "same module name in a second root")
+    with pytest.raises(inventory.InventoryError, match="Duplicate mutant identity"):
+        inventory.plan(repo, base, git(repo, "rev-parse", "HEAD"), ".", 0, depth)
+
+
+@pytest.mark.skipif(not HAVE_MUTMUT, reason="mutmut is not provisioned")
+def test_scoped_launcher_should_match_every_planned_source_literally(tmp_path):
+    scoped = importlib.import_module("mutation_scoped_mutmut")
+    configuration = importlib.import_module("mutmut.configuration")
+    original = configuration._load_config
+    try:
+        scoped.restrict(["src/a[b].py", "src/core.py"])
+        config = configuration._load_config()
+    finally:
+        configuration._load_config = original
+    assert config.should_mutate("src/a[b].py")
+    assert config.should_mutate("src/core.py")
+    assert not config.should_mutate("src/ab.py")
+
+
 def _git_repo(tmp_path):
     repo = tmp_path / "repo"
     (repo / "src" / "pkg").mkdir(parents=True)
