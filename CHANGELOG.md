@@ -4,6 +4,13 @@ All notable changes to this project are documented here.
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 and follows the [Conventional Commits](https://www.conventionalcommits.org) spec.
 
+## [1.30.0] - 2026-12-28
+
+### Features
+
+- *(mutation)* Proposer un PostgreSQL de test facultatif aux campagnes (#353)
+
+
 ## [1.29.2] - 2026-12-28
 
 ### Bug Fixes
