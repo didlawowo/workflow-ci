@@ -72,16 +72,16 @@ nothing changes. A pull request cannot set it.
 - A mutant failed by anything but its own change would count as killed. Every pytest
   session, hence every mutant, therefore starts on a server put back to its initial
   state: databases, roles, replication slots and origins, and changed settings of
-  earlier sessions are removed, and `template1` is recreated from `template0` (what an image adds to it,
-  or sets with `ALTER SYSTEM`, is lost). A process that outlived an earlier mutant
-  cannot connect again.
+  earlier sessions are removed, and `template1` is recreated from `template0` (what
+  an image adds to it, or sets with `ALTER SYSTEM`, is lost). A process that outlived
+  an earlier mutant cannot connect again.
 - No reset covers everything, and Mutmut runs a different part of the tests for each
   mutant. Once all the mutants of a shard ran, the tests that failed therefore run
   again without a mutation, in a new process and on a server reset the same way (once
   for all the mutants with the same tests). If they fail there too, those mutants are
   `suspicious`, not killed. A test that fails at random can still kill a mutant, as
-  without the service. The tests of a mutant run in the order of the whole suite; one
-  that needs the data of a test Mutmut did not select also ends as `suspicious`.
+  without the service. The tests of a mutant run in the order of the whole suite, and
+  of their file; one that needs the data of a test Mutmut did not select also ends as `suspicious`.
 - For the same reason the mutants of a shard run one at a time, and each imports the
   project itself (Mutmut `forkserver` isolation without warm-up, whatever the project
   configures), so that none inherits a connection. Expect longer shards, `timeouts`
