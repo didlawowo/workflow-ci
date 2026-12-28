@@ -283,7 +283,10 @@ def test_an_init_process_shields_the_server_from_orphan_health_probes(workflow):
     assert options and all("--init" in option for option in options)
 
 
-def test_campaign_database_lives_in_memory():
-    jobs = yaml.safe_load((ROOT / ".github/workflows/mutation-campaign.yml").read_text())["jobs"]
-    service = jobs["shard"]["services"]["postgres"]
-    assert f"--tmpfs {service['env']['PGDATA']}" in " ".join(service["options"].split())
+@pytest.mark.parametrize(
+    "workflow, job", [("mutation-campaign", "shard"), ("mutation-delegation-selftest", "database-central-runner")]
+)
+def test_campaign_database_lives_in_bounded_memory(workflow, job):
+    jobs = yaml.safe_load((ROOT / f".github/workflows/{workflow}.yml").read_text())["jobs"]
+    service = jobs[job]["services"]["postgres"]
+    assert f"--tmpfs {service['env']['PGDATA']}:size=1g" in " ".join(service["options"].split())

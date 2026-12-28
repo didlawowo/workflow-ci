@@ -91,7 +91,7 @@ jobs:
         # exit code 2 for a crash of its own and restarts, losing every session.
         options: >-
           --init
-          --tmpfs /var/lib/test-database
+          --tmpfs /var/lib/test-database:size=1g
           --health-cmd "pg_isready -U postgres"
           --health-interval 2s
           --health-timeout 3s

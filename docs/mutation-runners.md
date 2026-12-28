@@ -65,7 +65,7 @@ or an image that ships an extension) to give each shard of `mutation-campaign.ym
 a disposable PostgreSQL 13 or later. Without the variable no service starts and
 nothing changes. A pull request cannot set it.
 
-- The data of the server stays in memory (about 60 MB when empty) and disappears with
+- The data of the server stays in memory (about 60 MB when empty, 1 GB at most) and disappears with
   the shard: the speed of the disk of the runner does not count.
 - Tests receive `TEST_DATABASE_URL`, set before the first `conftest.py` is imported:
   the empty database `ci_test` of that service, with a superuser role created for the
