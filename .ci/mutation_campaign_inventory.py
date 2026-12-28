@@ -224,6 +224,13 @@ def plan(
                     raise InventoryError(
                         f"Mutmut staging did not expose mutant source: {key}"
                     )
+                if key in mutants:
+                    # Two source roots can expose the same module name. Keeping
+                    # one of them would leave the other changed file untested.
+                    raise InventoryError(
+                        f"Duplicate mutant identity {key}: "
+                        f"{mutants[key]['source']} and {relative}"
+                    )
                 mutants[key] = {
                     "source": relative,
                     "mutant_sha256": digest_function(variants[name], name),
@@ -313,8 +320,13 @@ def shard(project_root: Path, plan_json: dict, index: int) -> dict:
                 "mutants": {},
             },
         }
+    # The plan already lists the changed sources of this partition: staging the
+    # rest of the project costs far more than running the mutants themselves.
+    sources = sorted({plan_json["mutants"][key]["source"] for key in keys})
+    launcher = str(Path(__file__).with_name("mutation_scoped_mutmut.py"))
+    command = bounded_command(["mutmut", "run", *keys])[1:]
     completed = subprocess.run(
-        bounded_command(["mutmut", "run", *keys]),
+        [sys.executable, launcher, *sources, "--", *command],
         cwd=project_root,
         check=False,
         env=bounded_environment(dict(os.environ)),

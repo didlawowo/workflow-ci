@@ -19,7 +19,12 @@ plan  ->  shard 0 ... shard N-1 (in parallel, at most 4 at a time)  ->  verify  
    also fixes the number of shards `N` and the per-shard timeout.
 2. **shards** (job `shard`, a matrix of `N` jobs). Each shard runs only the
    mutants it owns with `mutmut run <ids>` and uploads one fragment with the
-   status of each mutant. A shard that fails or is cancelled leaves its fragment
+   status of each mutant. Only the source files holding those mutants are
+   instrumented (`.ci/mutation_scoped_mutmut.py`); the rest of the project is
+   copied unmodified. Mutant generation therefore follows the size of the PR,
+   but every shard still copies the project and replays the whole test suite
+   once. A consumer `only_mutate` is ignored; `do_not_mutate` still applies, so
+   excluding a changed file there fails the campaign. A shard that fails or is cancelled leaves its fragment
    missing, which the verify step rejects.
 3. **verify** (job `verify`, timeout 10 min). Downloads the plan and all
    fragments and checks that every shard and every planned mutant is present
@@ -168,6 +173,8 @@ and appear in the log as `Mutation campaign failed: <message>`.
 | Message | Meaning |
 | --- | --- |
 | `Campaign contains unresolved mutants` | At least one mutant ended in a status other than `killed` or `survived` (timeout, no tests, suspicious, not covered, skipped, segfault...). A campaign must resolve every mutant. Look at the per-mutant diagnostics for the status. |
+| `mutmut run failed with status 1` | Mutmut stopped before testing the mutants. Besides a failing clean test run, this happens when no test covers any file of the shard ("could not find any test case"). |
+| `Duplicate mutant identity` | Two source roots contain the same module name, so their mutants cannot be told apart. Rename a module or narrow `source_paths`. |
 | `Missing campaign shards`, `Duplicate or invalid campaign shard`, `Failed campaign shard` | A fragment is absent or malformed, typically because a shard was cancelled, hit its timeout, or its artifact upload failed. Re-run the failed jobs. |
 | `Campaign fragment identity changed` | A fragment does not match the plan (different plan hash, SHAs or shard count), for example fragments from another run. |
 | `Missing, duplicated or unexpected campaign mutants` | A shard did not report exactly the mutants it owns. |
