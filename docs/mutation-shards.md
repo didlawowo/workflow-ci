@@ -152,6 +152,7 @@ What a consumer repository controls:
 | `complexity:*` label | Sets the depth. `complexity:high` mutates whole modules, `medium` only changed functions. The largest effect on the number of mutants. |
 | PR size | Fewer changed functions or modules, fewer mutants. Splitting a large PR into smaller ones shortens each campaign. |
 | `MUTATION_SHARD_PACE_SECONDS`, `MUTATION_SHARD_SETUP_MINUTES` | Per-shard timeout only. Raise them if a shard is cancelled by its timeout. |
+| `mutation-blocking: false` | Input of `quality-evidence.yml`, default `true`. The campaign still runs on every pull request, as the separate job "Mutation report (informative)": surviving mutants, a failed shard or missing evidence become warnings, and the trusted gate neither waits for it nor depends on it. A shard cancelled by its timeout, or an invalid mutation policy (missing complexity label for instance), still shows as a red check, without failing the trusted gate. |
 | Tests | Faster or better targeted tests shorten every mutant. |
 
 What belongs to workflow-ci or to the infrastructure, not to the consumer:

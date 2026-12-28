@@ -575,7 +575,7 @@ def test_quality_evidence_separates_blocking_gate_from_best_effort_publication()
         in publisher
     )
     assert (
-        "mutation-required: ${{ needs.mutation.outputs.required || 'unknown' }}"
+        "mutation-required: ${{ !inputs.mutation-blocking && 'false' || needs.mutation.outputs.required || 'unknown' }}"
         in publisher
     )
     assert "issues: write" not in publisher
@@ -837,3 +837,16 @@ def test_trusted_gate_reads_a_cascade_from_a_cancelled_scope_as_cancelled(tmp_pa
            "MUTATION_REPORT_FILE": "", "MUTATION_REPORT_PRESENT": "false"}
     assert subprocess.run(["bash", "-c", script], env=env).returncode == 1
     assert output.read_text() == "status=cancelled\n"
+
+
+@pytest.mark.parametrize("mutation,quality,passes", [
+    ("skipped", "success", True), ("skipped", "failure", False), ("success", "success", False)])
+def test_informative_mutation_never_holds_nor_hides_the_other_checks(mutation, quality, passes):
+    jobs = yaml.safe_load(WORKFLOW.read_text())["jobs"]
+    assert not any("mutation-informative" in job.get("needs", []) for job in jobs.values())
+    assert jobs["mutation-informative"]["with"]["blocking"] is False
+    env = {"PATH": os.environ["PATH"], "GITHUB_OUTPUT": os.devnull, "SCOPE_REQUESTED": "false", "SCOPE_RESULT": "skipped",
+           "INDEPENDENT_ENABLED": "true", "QUALITY_RESULT": quality, "MUTATION_BLOCKING": "false",
+           "MUTATION_RESULT": mutation, "MUTATION_REQUIRED": "", "MUTATION_REPORT_FILE": "", "MUTATION_REPORT_PRESENT": "false"}
+    script = jobs["trusted-gate"]["steps"][0]["run"]
+    assert (subprocess.run(["bash", "-c", script], env=env).returncode == 0) is passes

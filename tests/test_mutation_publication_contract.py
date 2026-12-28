@@ -81,7 +81,7 @@ def test_workflow_propagates_result_independently_and_publishes_missing_artifact
     )
     assert (
         publisher["with"]["mutation-required"]
-        == "${{ needs.mutation.outputs.required || 'unknown' }}"
+        == "${{ !inputs.mutation-blocking && 'false' || needs.mutation.outputs.required || 'unknown' }}"
     )
     assert data["jobs"]["independent-verification"]["permissions"] == {
         "contents": "read",
