@@ -9,6 +9,7 @@ import tempfile
 
 from mutation_environment import execution_environment
 from mutation_evidence import project
+from mutation_limits import DATABASE_PORT
 
 
 def resolve_entrypoint(root: Path, mode: str) -> Path:
@@ -40,6 +41,22 @@ def resolve_entrypoint(root: Path, mode: str) -> Path:
             f"Missing protected campaign entrypoint: {central.name}"
         )
     return central
+
+
+def database_environment(environ: dict[str, str]) -> dict[str, str]:
+    """Port of the disposable test database, empty when none is configured.
+
+    The address is composed by the pytest plugin of the central engine, which
+    owns the reset: a consumer entrypoint that runs its tests another way gets no
+    address, and no other database can be handed to the tests through this path."""
+    if not environ.get("MUTATION_POSTGRES_IMAGE"):
+        return {}
+    port = environ.get(DATABASE_PORT, "")
+    if not (port.isascii() and port.isdigit() and 1 <= int(port) <= 65535):
+        raise SystemExit(
+            "MUTATION_POSTGRES_IMAGE is set but the test database is not published"
+        )
+    return {DATABASE_PORT: port}
 
 
 if __name__ == "__main__":
@@ -79,6 +96,8 @@ if __name__ == "__main__":
                 "MUTATION_SHARD_INDEX": str(args.index),
             }
         )
+        if args.mode == "shard":
+            environment.update(database_environment(dict(os.environ)))
         # No action output files are exposed to the consumer runner. It receives
         # one ordinary scratch output path, copied by trusted code afterwards.
         result = Path(scratch) / "result.json"
