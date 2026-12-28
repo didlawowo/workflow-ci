@@ -281,3 +281,9 @@ def test_an_init_process_shields_the_server_from_orphan_health_probes(workflow):
     jobs = yaml.safe_load((ROOT / workflow).read_text())["jobs"]
     options = [job["services"]["postgres"]["options"].split() for job in jobs.values() if "services" in job]
     assert options and all("--init" in option for option in options)
+
+
+def test_campaign_database_lives_in_memory():
+    jobs = yaml.safe_load((ROOT / ".github/workflows/mutation-campaign.yml").read_text())["jobs"]
+    service = jobs["shard"]["services"]["postgres"]
+    assert f"--tmpfs {service['env']['PGDATA']}" in " ".join(service["options"].split())
