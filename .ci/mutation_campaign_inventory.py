@@ -74,7 +74,8 @@ def _parsed_blocks(lines: list[str]) -> Iterator[tuple[int, ast.Module]]:
             except SyntaxError:
                 if last == len(bounds) - 1:
                     raise
-                # Doubling could skip every valid cut of a repeated pattern.
+                # Slow growth: doubling skips every valid cut of short repeated
+                # patterns. Beyond about 40 cuts per mutant, blocks can still grow.
                 step += max(1, step // 16)
         yield bounds[first], tree
         first = last
