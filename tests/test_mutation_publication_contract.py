@@ -77,7 +77,7 @@ def test_workflow_propagates_result_independently_and_publishes_missing_artifact
     assert publisher["continue-on-error"] is True
     assert (
         publisher["with"]["mutation-result"]
-        == "${{ needs.mutation.result || 'unknown' }}"
+        == "${{ !inputs.mutation-blocking && 'informative' || needs.mutation.result || 'unknown' }}"
     )
     assert (
         publisher["with"]["mutation-required"]

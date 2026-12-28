@@ -22,7 +22,7 @@ on:
         type: number
         default: 0
       mutation-blocking:
-        description: "Whether a failed mutation campaign blocks the trusted gate (default true). false keeps the campaign running on every pull request as a separate informative job: surviving mutants are warnings, and the trusted gate neither waits for it nor depends on it."
+        description: "Whether a failed mutation campaign blocks the trusted gate (default true). false keeps the campaign running on every pull request as a separate informative job: surviving mutants are warnings, and the trusted gate neither waits for it nor depends on it. Requires enable-independent-verification."
         required: false
         type: boolean
         default: true
@@ -133,8 +133,8 @@ jobs:
     uses: $/.github/workflows/mutation-policy.yml
 
   mutation-informative:
-    # Opt-in (mutation-blocking: false): no other job needs this one, so its
-    # duration and its verdict never hold the pull request. A fork PR starts no job on an internal runner, even once approved.
+    # Opt-in (mutation-blocking: false): no job of this workflow needs this one, so
+    # the trusted gate neither waits for it nor reads its verdict. A fork PR starts no job on an internal runner, even once approved.
     if: (!inputs.mutation-blocking) && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     name: "Mutation report (informative)"
     with:
@@ -435,6 +435,10 @@ jobs:
               echo "::error::Mutation is informative but the blocking job did not skip: $MUTATION_RESULT"
               fail unexpected
             fi
+            if [[ "$INDEPENDENT_ENABLED" != "true" ]]; then
+              echo "::error::mutation-blocking: false requires enable-independent-verification: true, otherwise this gate would check nothing."
+              fail unexpected
+            fi
             MUTATION_REQUIRED=false
           elif [[ "$MUTATION_RESULT" != "success" ]]; then
             echo "::error::Mutation gate did not succeed: $MUTATION_RESULT"
@@ -539,7 +543,7 @@ jobs:
           security-scan-errors: ${{ needs.independent-verification.outputs.security-scan-errors }}
           mutation-report: ${{ needs.mutation.outputs.report-file != '' && format('.mutation-evidence/{0}', needs.mutation.outputs.report-file) || '' }}
           mutation-required: ${{ !inputs.mutation-blocking && 'false' || needs.mutation.outputs.required || 'unknown' }}
-          mutation-result: ${{ needs.mutation.result || 'unknown' }}
+          mutation-result: ${{ !inputs.mutation-blocking && 'informative' || needs.mutation.result || 'unknown' }}
           tests-total: ${{ needs.independent-verification.outputs.tests-total }}
           tests-failed: ${{ needs.independent-verification.outputs.tests-failed }}
           tests-skipped: ${{ needs.independent-verification.outputs.tests-skipped }}
