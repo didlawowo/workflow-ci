@@ -19,7 +19,10 @@ plan  ->  shard 0 ... shard N-1 (in parallel, at most 4 at a time)  ->  verify  
    also fixes the number of shards `N` and the per-shard timeout.
 2. **shards** (job `shard`, a matrix of `N` jobs). Each shard runs only the
    mutants it owns with `mutmut run <ids>` and uploads one fragment with the
-   status of each mutant. A shard that fails or is cancelled leaves its fragment
+   status of each mutant. Only the source files holding those mutants are
+   instrumented (`.ci/mutation_scoped_mutmut.py`); the rest of the project is
+   copied unmodified, so the preparation time follows the size of the PR, not
+   the size of the repository. A shard that fails or is cancelled leaves its fragment
    missing, which the verify step rejects.
 3. **verify** (job `verify`, timeout 10 min). Downloads the plan and all
    fragments and checks that every shard and every planned mutant is present

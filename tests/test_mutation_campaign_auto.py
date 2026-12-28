@@ -162,6 +162,8 @@ def test_inventory_should_plan_and_shard_against_real_mutmut(
         else "def calc(a, b):\n    return a + b\n"
     )
     (repo / "src" / "pkg" / "core.py").write_text(code)
+    untouched = "def untouched(a):\n    return a - 1\n"
+    (repo / "src" / "pkg" / "other.py").write_text(untouched)
     (repo / "tests" / "test_core.py").write_text(
         (
             "from pkg.core import Calc\ncalc = Calc().calc\n\n"
@@ -196,6 +198,9 @@ def test_inventory_should_plan_and_shard_against_real_mutmut(
     fragment = inventory.shard(repo, plan_json, 0)
     assert set(fragment["mutants"]) == keys
     assert fragment["stats"]["total"] == len(keys)
+    if source_paths != "src/pkg/core.py":
+        staged = repo / "mutants" / "src" / "pkg" / "other.py"
+        assert staged.read_text() == untouched, "unchanged files must not be mutated"
     for key, item in fragment["mutants"].items():
         assert item["mutant_sha256"] == plan_json["mutants"][key]["mutant_sha256"]
         assert item["status"] in inventory.COUNTERS
