@@ -70,6 +70,49 @@ jobs:
             echo "::notice::Skipping root-to-65532 Forgejo boundary smoke: runner has no root/passwordless sudo."
           fi
 
+  database-central-runner:
+    runs-on: ${{ vars.RUNNER || format('arc-runner-{0}', github.event.repository.name) }}
+    timeout-minutes: 10
+    # Same service as mutation-campaign.yml, always on here.
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Detect preinstalled uv
+        id: uv-runtime
+        shell: bash
+        run: |
+          if command -v uv >/dev/null 2>&1; then
+            echo "preinstalled=true" >> "$GITHUB_OUTPUT"
+            echo "Using preinstalled uv: $(uv --version)"
+          else
+            echo "preinstalled=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: ./.github/actions/setup-uv
+        if: steps.uv-runtime.outputs.preinstalled != 'true'
+        with:
+          enable-cache: false
+          prune-cache: false
+      - name: Real campaign shard with a disposable PostgreSQL
+        env:
+          MUTATION_POSTGRES_IMAGE: postgres:16-alpine
+          MUTATION_DATABASE_PORT: ${{ job.services.postgres.ports['5432'] }}
+        run: uv run --no-project --python 3.12 python tests/run_database_mutation_smoke.py
+
   node-central-runner:
     runs-on: ${{ vars.RUNNER || format('arc-runner-{0}', github.event.repository.name) }}
     timeout-minutes: 10

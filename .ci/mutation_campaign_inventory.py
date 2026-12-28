@@ -22,7 +22,12 @@ from collections.abc import Iterator
 from pathlib import Path
 
 from mutation_evidence import COUNTERS, digest_function
-from mutation_limits import bounded_command, bounded_environment, limit_memory
+from mutation_limits import (
+    DATABASE_PORT,
+    bounded_command,
+    bounded_environment,
+    limit_memory,
+)
 from mutation_campaign import partition, plan_digest
 from mutation_scope import _module_name, mutation_targets
 
@@ -323,7 +328,12 @@ def shard(project_root: Path, plan_json: dict, index: int) -> dict:
     # The plan already lists the changed sources of this partition: staging the
     # rest of the project costs far more than running the mutants themselves.
     sources = sorted({plan_json["mutants"][key]["source"] for key in keys})
-    launcher = str(Path(__file__).with_name("mutation_scoped_mutmut.py"))
+    name = (
+        "mutation_database_mutmut.py"
+        if os.environ.get(DATABASE_PORT)
+        else "mutation_scoped_mutmut.py"
+    )
+    launcher = str(Path(__file__).with_name(name))
     command = bounded_command(["mutmut", "run", *keys])[1:]
     completed = subprocess.run(
         [sys.executable, launcher, *sources, "--", *command],

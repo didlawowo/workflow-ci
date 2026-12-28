@@ -139,6 +139,22 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    # Disposable test database, only when the consumer repository sets the
+    # variable: with an empty image, no service starts.
+    services:
+      postgres:
+        image: ${{ vars.MUTATION_POSTGRES_IMAGE }}
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
     steps:
       - uses: $/.github/actions/mutation-campaign-checkout
         with:
@@ -171,6 +187,8 @@ jobs:
           DIRECTORY: ${{ inputs.working-directory }}
           SHARDS: ${{ needs.plan.outputs.shard-count }}
           INDEX: ${{ matrix.index }}
+          MUTATION_POSTGRES_IMAGE: ${{ vars.MUTATION_POSTGRES_IMAGE }}
+          MUTATION_DATABASE_PORT: ${{ job.services.postgres.ports['5432'] }}
         run: |
           set -euo pipefail
           uv run --no-project --python 3.12 python .workflow-ci/.ci/mutation_campaign_run.py shard \

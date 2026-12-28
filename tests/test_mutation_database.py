@@ -1,0 +1,176 @@
+"""Optional PostgreSQL of a mutation campaign: absent by default, never a cause of a kill."""
+
+import contextlib
+import importlib
+import os
+from pathlib import Path
+import re
+import socket
+import subprocess
+import sys
+import threading
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / ".ci"))
+runner = importlib.import_module("mutation_campaign_run")
+limits = importlib.import_module("mutation_limits")
+policy_environment = importlib.import_module("mutation_environment")
+
+
+def test_nothing_changes_without_the_variable(monkeypatch):
+    monkeypatch.delenv(limits.DATABASE_PORT, raising=False)
+    monkeypatch.setattr(limits, "max_children", lambda: 4)
+    assert runner.database_environment({"MUTATION_DATABASE_PORT": "5432"}) == {}
+    assert runner.database_environment({"MUTATION_POSTGRES_IMAGE": ""}) == {}
+    assert limits.bounded_command(["mutmut", "run"])[2:] == ["--max-children", "4"]
+    assert "mutation_database" not in limits.bounded_environment({})["PYTEST_ADDOPTS"]
+
+
+def test_no_database_address_comes_from_the_job():
+    inherited = {
+        "TEST_DATABASE_URL": "postgresql://user:secret@production/app",
+        "MUTATION_DATABASE_PORT": "40001",
+        "MUTATION_POSTGRES_IMAGE": "postgres:16-alpine",
+    }
+    # The shared allowlist still lets no database setting through.
+    assert not inherited.keys() & policy_environment.execution_environment(inherited).keys()
+    assert runner.database_environment(inherited) == {"MUTATION_DATABASE_PORT": "40001"}
+
+
+@pytest.mark.parametrize("port", [None, "", "0", "65536", "5432@production", "²"])
+def test_a_configured_but_unpublished_database_stops_the_campaign(port):
+    environ = {"MUTATION_POSTGRES_IMAGE": "postgres:16-alpine"}
+    if port is not None:
+        environ["MUTATION_DATABASE_PORT"] = port
+    with pytest.raises(SystemExit, match="not published"):
+        runner.database_environment(environ)
+
+
+def test_mutants_sharing_a_database_run_one_at_a_time(monkeypatch):
+    monkeypatch.setenv(limits.DATABASE_PORT, "40001")
+    monkeypatch.setattr(limits, "max_children", lambda: 4)
+    assert limits.bounded_command(["mutmut", "run", "a"]) == ["mutmut", "run", "--max-children", "1", "a"]
+    options = limits.bounded_environment({limits.DATABASE_PORT: "40001"})["PYTEST_ADDOPTS"]
+    assert options == "-p mutation_memory_guard -p mutation_database"
+
+
+def run_pytest(directory, environ):
+    return subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"],
+        cwd=directory,
+        env=limits.bounded_environment(environ),
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
+def test_an_unreachable_database_is_never_a_killed_mutant(tmp_path):
+    """Exit 1 would count as killed, exit 0 as survived."""
+    (tmp_path / "test_any.py").write_text("def test_any():\n    assert False\n")
+    with socket.socket() as reserved:  # bound but not listening: refused
+        reserved.bind(("127.0.0.1", 0))
+        environ = {**os.environ, limits.DATABASE_PORT: str(reserved.getsockname()[1])}
+        environ.pop("PYTEST_ADDOPTS", None)
+        result = run_pytest(tmp_path, environ)
+    assert result.returncode == 35, result.stdout + result.stderr
+
+
+@pytest.fixture
+def database():
+    """Server that accepts every query; `cut` closes the connections left open."""
+    server = socket.create_server(("127.0.0.1", 0))
+    connections = []
+
+    def answer(connection):
+        try:
+            connection.recv(1024)
+            connection.sendall(b"R\0\0\0\x08\0\0\0\0Z\0\0\0\x05I")
+            while query := connection.recv(1024):
+                if b"cut" in query:
+                    break
+                connection.sendall(b"Z\0\0\0\x05I")
+        except OSError:
+            return
+        if query:
+            for opened in connections:
+                with contextlib.suppress(OSError):  # already closed
+                    opened.shutdown(socket.SHUT_RDWR)
+
+    def serve():
+        while True:
+            try:
+                connection, _ = server.accept()
+            except OSError:
+                return
+            connections.append(connection)
+            threading.Thread(target=answer, args=(connection,), daemon=True).start()
+
+    threading.Thread(target=serve, daemon=True).start()
+    yield {**os.environ, "PYTEST_ADDOPTS": "", limits.DATABASE_PORT: str(server.getsockname()[1])}
+    server.close()
+
+
+PLUGIN_CONNECTION = "from mutation_database import _Connection\n"
+
+
+def test_an_interrupted_database_is_never_a_killed_mutant(tmp_path, database):
+    """Even when it answers again before the end of the tests."""
+    (tmp_path / "test_any.py").write_text(
+        PLUGIN_CONNECTION
+        + """
+def test_any():
+    try:
+        _Connection("postgres").execute("cut")
+    except OSError:
+        pass
+    _Connection("postgres").execute("SELECT 1")
+    assert False
+"""
+    )
+    result = run_pytest(tmp_path, database)
+    assert "1 failed" in result.stdout
+    assert result.returncode == 35, result.stdout + result.stderr
+
+
+def test_an_ordinary_failure_still_kills_the_mutant(tmp_path, database):
+    (tmp_path / "test_any.py").write_text("def test_any():\n    assert False\n")
+    assert run_pytest(tmp_path, database).returncode == 1
+
+
+def test_the_address_is_known_before_the_first_conftest_and_new_each_time(tmp_path, database):
+    (tmp_path / "conftest.py").write_text(
+        "import os\nprint(os.environ['TEST_DATABASE_URL'], file=open('addresses', 'a'))\n"
+    )
+    (tmp_path / "test_any.py").write_text("def test_any():\n    pass\n")
+    for _ in range(2):
+        assert run_pytest(tmp_path, database).returncode == 0
+    first, second = (tmp_path / "addresses").read_text().splitlines()
+    port = database[limits.DATABASE_PORT]
+    assert re.fullmatch(rf"postgresql://ci_\w+:postgres@127\.0\.0\.1:{port}/ci_test", first)
+    assert first != second
+
+
+def test_mutants_with_inherited_connections_are_refused(tmp_path, database):
+    (tmp_path / "mutmut").mkdir()
+    (tmp_path / "mutmut/__init__.py").write_text("")
+    (tmp_path / "mutmut/configuration.py").write_text(
+        "from types import SimpleNamespace\n"
+        "def config():\n"
+        "    return SimpleNamespace(process_isolation='fork', forkserver_warmup='collect')\n"
+    )
+    (tmp_path / "early.py").write_text("import mutmut.configuration\n")
+    (tmp_path / "test_any.py").write_text("def test_any():\n    assert False\n")
+    environ = {**database, "PYTHONPATH": str(tmp_path), "PYTEST_ADDOPTS": "-p early"}
+    result = run_pytest(tmp_path, environ)
+    assert result.returncode == 35, result.stdout + result.stderr
+    assert "inherited connections" in result.stdout + result.stderr
+
+
+def test_the_service_depends_on_the_repository_variable_only():
+    jobs = yaml.safe_load((ROOT / ".github/workflows/mutation-campaign.yml").read_text())["jobs"]
+    assert [name for name, job in jobs.items() if "services" in job] == ["shard"]
+    assert jobs["shard"]["services"]["postgres"]["image"] == "${{ vars.MUTATION_POSTGRES_IMAGE }}"
