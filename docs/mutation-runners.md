@@ -76,11 +76,12 @@ nothing changes. A pull request cannot set it.
   or sets with `ALTER SYSTEM`, is lost). A process that outlived an earlier mutant
   cannot connect again.
 - No reset covers everything, and Mutmut runs a different part of the tests for each
-  mutant. When they fail, the same tests therefore run again without the mutation, in
-  a new process and on a server reset the same way. If they fail there too, the mutant
-  is `suspicious`, not killed. A test that fails at random can still kill a mutant, as
-  without the service. Tests run in the order of their files; one that needs the data
-  left by another test ends as `suspicious` when Mutmut does not select both.
+  mutant. Once all the mutants of a shard ran, the tests that failed therefore run
+  again without a mutation, in a new process and on a server reset the same way (once
+  for all the mutants with the same tests). If they fail there too, those mutants are
+  `suspicious`, not killed. A test that fails at random can still kill a mutant, as
+  without the service. The tests of a mutant run in the order of the whole suite; one
+  that needs the data of a test Mutmut did not select also ends as `suspicious`.
 - For the same reason the mutants of a shard run one at a time, and each imports the
   project itself (Mutmut `forkserver` isolation without warm-up, whatever the project
   configures), so that none inherits a connection. Expect longer shards, `timeouts`

@@ -20,7 +20,8 @@ plan  ->  shard 0 ... shard N-1 (in parallel, at most 4 at a time)  ->  verify  
 2. **shards** (job `shard`, a matrix of `N` jobs). Each shard runs only the
    mutants it owns with `mutmut run <ids>` and uploads one fragment with the
    status of each mutant. Only the source files holding those mutants are
-   instrumented (`.ci/mutation_scoped_mutmut.py`); the rest of the project is
+   instrumented (`.ci/mutation_scoped_mutmut.py`, or
+   `.ci/mutation_database_mutmut.py` with a test database); the rest of the project is
    copied unmodified. Mutant generation therefore follows the size of the PR,
    but every shard still copies the project and replays the whole test suite
    once. A consumer `only_mutate` is ignored; `do_not_mutate` still applies, so

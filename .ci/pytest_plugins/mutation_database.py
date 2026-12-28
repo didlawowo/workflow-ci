@@ -6,13 +6,10 @@ to its initial state: no database, role or server setting of an earlier session
 is left. It also gets its own role. A process that outlived an earlier mutant
 only knows a role that no longer exists, and cannot connect again.
 
-No reset covers everything a test can leave, and Mutmut runs a different part of
-the tests for each mutant. So a failure only counts once the same tests passed
-without the mutation, in a new process, on a server reset the same way.
-
-A session that fails this check, whose database cannot be prepared, or was
+For the same reason, a session whose database cannot be prepared, or was
 interrupted before the tests failed, exits with Mutmut's "suspicious" code:
-every central gate reads it as not killed.
+every central gate reads it as not killed. The other failures are recorded, and
+`mutation_database_mutmut.py` confirms them once all the mutants ran.
 
 The few protocol messages needed are spoken here, because the plugin runs in the
 environment of the consumer, whose PostgreSQL driver is unknown.
@@ -20,12 +17,14 @@ environment of the consumer, whose PostgreSQL driver is unknown.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
-from pathlib import PurePath
+from pathlib import Path, PurePath
 import secrets
+import signal
 import socket
 import struct
-import subprocess
 import sys
 
 import pytest
@@ -33,8 +32,6 @@ import pytest
 SUSPICIOUS = 35
 URL = "TEST_DATABASE_URL"
 _READY = "MUTATION_DATABASE_READY"
-# Set by Mutmut; empty or absent when the original code runs.
-_MUTANT = "MUTANT_UNDER_TEST"
 _TIMEOUT_SECONDS = 60
 _ROLES = "SELECT format('%I', rolname) FROM pg_roles WHERE rolname <> 'postgres' AND rolname !~ '^pg_'"
 _DATABASES = "SELECT format('%I', datname) FROM pg_database WHERE datname NOT IN ('template0', 'template1')"
@@ -172,11 +169,26 @@ class _Session:
     owner = 0
     error: str | None = None
     selected: frozenset[str] = frozenset()
+    # Read before the tests, which may change them.
+    mutant = ""
+    path: list[str] = []
+    state: Path | None = None
 
     @classmethod
     def owned_by(cls, config: pytest.Config) -> bool:
         # A test may run pytest in this process, or fork it.
         return cls.config is config and cls.owner == os.getpid()
+
+
+def _restore_signals() -> None:
+    """Drop the handlers a mutant inherits from the Mutmut process that forks it.
+
+    A child process forked by a test would run them: stopping it would not work,
+    and the test would fail whatever the mutation does."""
+    signal.set_wakeup_fd(-1)
+    signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    signal.signal(signal.SIGINT, signal.default_int_handler)
 
 
 def _prepare(config: pytest.Config) -> None:
@@ -185,6 +197,13 @@ def _prepare(config: pytest.Config) -> None:
     if os.environ.get(_READY):
         return
     _Session.config, _Session.owner = config, os.getpid()
+    # Set by Mutmut; empty or absent when the original code runs.
+    _Session.mutant = os.environ.get("MUTANT_UNDER_TEST", "")
+    _Session.path = [entry or os.getcwd() for entry in sys.path]
+    state = os.environ.get("MUTATION_DATABASE_STATE")
+    _Session.state = Path(state) if state else None
+    if _Session.mutant:
+        _restore_signals()
     role = f"ci_{secrets.token_hex(8)}"
     try:
         _check_isolation()
@@ -207,6 +226,16 @@ def pytest_load_initial_conftests(early_config):
     yield
 
 
+def _file(nodeid: str) -> str:
+    return nodeid.split("::", 1)[0]
+
+
+def _normal_order() -> list[str]:
+    """Files in the order of the last run of the whole suite, by this campaign."""
+    order = _Session.state and _Session.state / "order.json"
+    return json.loads(order.read_text(encoding="utf-8")) if order and order.is_file() else []
+
+
 def pytest_configure(config):
     if not _Session.owned_by(config):
         return
@@ -216,8 +245,9 @@ def pytest_configure(config):
     # a table need the order of a normal run: collect the files, then filter.
     if config.args and all("::" in argument for argument in config.args):
         _Session.selected = frozenset(config.args)
-        files = {argument.split("::", 1)[0] for argument in config.args}
-        config.args = sorted(files, key=lambda file: PurePath(file).parts)
+        rank = {file: position for position, file in enumerate(_normal_order())}
+        files = {_file(argument) for argument in config.args}
+        config.args = sorted(files, key=lambda file: (rank.get(file, len(rank)), PurePath(file).parts))
 
 
 @pytest.hookimpl(tryfirst=True)
@@ -229,28 +259,27 @@ def pytest_collection_modifyitems(config, items):
         raise pytest.UsageError(f"not found: {min(missing)}")
 
 
-def _passes_without_mutation(config: pytest.Config) -> bool:
-    environ = {name: value for name, value in os.environ.items() if name not in (_READY, URL)}
-    environ[_MUTANT] = ""
-    environ["PYTHONPATH"] = os.pathsep.join(path or os.getcwd() for path in sys.path)
-    command = [sys.executable, "-m", "pytest", *map(str, config.invocation_params.args)]
-    result = subprocess.run(
-        command,
-        cwd=config.invocation_params.dir,
-        env=environ,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        errors="replace",
-        check=False,
-    )
-    if result.returncode != 0:
-        # Mutmut silences sys.stderr in the process of a mutant.
-        print(
-            f"{result.stdout[-2000:]}\nThe tests of {os.environ[_MUTANT]} also fail without the mutation",
-            file=sys.__stderr__,
-        )
-    return result.returncode == 0
+def pytest_collection_finish(session):
+    if _Session.owned_by(session.config) and _Session.state and not _Session.selected:
+        order = list(dict.fromkeys(_file(item.nodeid) for item in session.items))
+        (_Session.state / "order.json").write_text(json.dumps(order), encoding="utf-8")
+
+
+def _record_failure(config: pytest.Config) -> None:
+    """Describe the session once for all the mutants that select the same tests."""
+    arguments = [str(argument) for argument in config.invocation_params.args]
+    # The selected tests come in an order that changes, and are sorted again.
+    options = [argument for argument in arguments if argument not in _Session.selected]
+    session = {
+        "folder": str(config.invocation_params.dir),
+        "path": _Session.path,
+        "arguments": [*options, *sorted(_Session.selected)],
+    }
+    content = json.dumps(session)
+    name = f"{hashlib.sha256(content.encode()).hexdigest()}.json"
+    (_Session.state / name).write_text(content, encoding="utf-8")
+    mutant = hashlib.sha256(_Session.mutant.encode()).hexdigest()
+    (_Session.state / f"{mutant}.failure").write_text(name, encoding="utf-8")
 
 
 @pytest.hookimpl(trylast=True)
@@ -264,8 +293,8 @@ def pytest_sessionfinish(session):
     except OSError:
         session.exitstatus = SUSPICIOUS
         return
-    if os.environ.get(_MUTANT) and not _passes_without_mutation(session.config):
-        session.exitstatus = SUSPICIOUS
+    if _Session.mutant and _Session.state:
+        _record_failure(session.config)
 
 
 def pytest_unconfigure(config):

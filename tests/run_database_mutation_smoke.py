@@ -36,7 +36,9 @@ def unchecked(connection):
     connection.execute("SELECT 1")
     return 1
 """
-TESTS = """import os
+TESTS = """import multiprocessing
+import os
+import signal
 import subprocess
 import sys
 import time
@@ -99,6 +101,12 @@ def test_unchecked(connection):
 def test_unchecked_after_the_other(connection):
     # Only passes in the order of the file.
     unchecked(connection)
+    # Stopping a child works as outside Mutmut.
+    child = multiprocessing.get_context("fork").Process(target=time.sleep, args=(20,))
+    child.start()
+    child.terminate()
+    child.join()
+    assert child.exitcode == -signal.SIGTERM
     assert stored(connection, 7) == 1
 """
 OUTLIVE = """import sys

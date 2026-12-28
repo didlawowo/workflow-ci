@@ -2,6 +2,7 @@
 
 import contextlib
 import importlib
+import json
 import os
 from pathlib import Path
 import re
@@ -17,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / ".ci"))
 runner = importlib.import_module("mutation_campaign_run")
 limits = importlib.import_module("mutation_limits")
+launcher = importlib.import_module("mutation_database_mutmut")
 policy_environment = importlib.import_module("mutation_environment")
 
 
@@ -141,15 +143,50 @@ def test_an_ordinary_failure_still_kills_the_mutant(tmp_path, database):
     assert run_pytest(tmp_path, database).returncode == 1
 
 
-def test_a_failure_counts_only_when_the_tests_pass_without_the_mutation(tmp_path, database):
-    database["MUTANT_UNDER_TEST"] = "store.x_save__mutmut_1"
-    test = tmp_path / "test_any.py"
-    test.write_text("import os\ndef test_any():\n    assert not os.environ['MUTANT_UNDER_TEST']\n")
-    assert run_pytest(tmp_path, database).returncode == 1
-    test.write_text("def test_any():\n    assert False\n")
-    result = run_pytest(tmp_path, database)
-    assert result.returncode == 35
-    assert "also fail without the mutation" in result.stderr
+def test_a_kill_counts_only_when_the_tests_pass_without_the_mutation(tmp_path, monkeypatch, database):
+    """Each mutant below failed; `unknown` left no record of its tests."""
+    state = tmp_path / "state"
+    state.mkdir()
+    (tmp_path / "test_any.py").write_text(
+        "import os\n"
+        "open('runs', 'a').write('x')\n"
+        "def test_mutation(): assert not os.environ['MUTANT_UNDER_TEST']\n"
+        "def test_broken(): assert False\n"
+    )
+    chosen = {"caught": "test_mutation", "caught_too": "test_mutation", "unrelated": "test_broken"}
+    for mutant, name in chosen.items():
+        environ = {**database, launcher.STATE: str(state), "MUTANT_UNDER_TEST": mutant}
+        assert run_pytest(tmp_path, environ, f"test_any.py::{name}").returncode == 1
+    (tmp_path / "mutants").mkdir()
+    meta = tmp_path / "mutants/any.py.meta"
+    codes = {**dict.fromkeys([*chosen, "unknown"], 1), "survived": 0, "slow": -24}
+    meta.write_text(json.dumps({"exit_code_by_key": codes, "durations_by_key": {}}))
+    (tmp_path / "runs").unlink()
+    monkeypatch.chdir(tmp_path)
+    environ = limits.bounded_environment({**database, launcher.STATE: str(state), "MUTANT_UNDER_TEST": ""})
+    launcher.confirm(state, environ)
+    confirmed = json.loads(meta.read_text())
+    assert confirmed["exit_code_by_key"] == {**codes, "unrelated": 35, "unknown": 35}
+    assert confirmed["durations_by_key"] == {}
+    assert len((tmp_path / "runs").read_text()) == 2  # once for the two mutants with the same tests
+
+
+def test_a_mutant_does_not_inherit_the_signal_handlers_of_mutmut(tmp_path, database):
+    (tmp_path / "early.py").write_text(
+        "import signal\n"
+        "for name in (signal.SIGTERM, signal.SIGCHLD, signal.SIGINT):\n"
+        "    signal.signal(name, lambda *_: None)\n"
+    )
+    (tmp_path / "test_any.py").write_text(
+        "import signal\n"
+        "def test_any():\n"
+        "    assert signal.getsignal(signal.SIGTERM) is signal.SIG_DFL\n"
+        "    assert signal.getsignal(signal.SIGCHLD) is signal.SIG_DFL\n"
+        "    assert signal.getsignal(signal.SIGINT) is signal.default_int_handler\n"
+    )
+    environ = {**database, "PYTHONPATH": str(tmp_path), "PYTEST_ADDOPTS": "-p early", "MUTANT_UNDER_TEST": "any"}
+    result = run_pytest(tmp_path, environ)
+    assert result.returncode == 0, result.stdout
 
 
 def test_selected_tests_run_in_the_order_of_a_normal_run(tmp_path, database):
@@ -161,6 +198,11 @@ def test_selected_tests_run_in_the_order_of_a_normal_run(tmp_path, database):
     ran = re.findall(r"^(\S+::\S+) PASSED", run_pytest(tmp_path, database, "-vv", *chosen).stdout, re.M)
     assert ran == ["test_a.py::test_last", "test_b.py::test_two[z]", "test_b.py::test_two[a]", "test_b.py::test_one"]
     assert run_pytest(tmp_path, database, "test_a.py::test_gone").returncode == 4
+    # The files follow the order of the last run of the whole suite, when there is one.
+    environ = {**database, launcher.STATE: str(tmp_path)}
+    assert run_pytest(tmp_path, environ, "test_b.py", "test_a.py").returncode == 0
+    output = run_pytest(tmp_path, environ, "-vv", *chosen).stdout
+    assert output.index("test_b.py::test_one PASSED") < output.index("test_a.py::test_last PASSED")
 
 
 def test_a_pytest_run_inside_a_test_leaves_the_database_to_the_session(tmp_path, database):
