@@ -71,12 +71,20 @@ nothing changes. A pull request cannot set it.
   test that connects as `postgres` escapes the isolation described below.
 - A mutant failed by anything but its own change would count as killed. Every pytest
   session, hence every mutant, therefore starts on a server put back to its initial
-  state: databases, roles and `ALTER SYSTEM` settings of earlier sessions are removed,
-  and `template1` is recreated from `template0` (what an image adds to it is lost). A
-  process that outlived an earlier mutant cannot connect again.
+  state: databases, roles, replication slots and changed settings of earlier sessions
+  are removed, and `template1` is recreated from `template0` (what an image adds to it,
+  or sets with `ALTER SYSTEM`, is lost). A process that outlived an earlier mutant
+  cannot connect again.
+- No reset covers everything, and Mutmut runs a different part of the tests for each
+  mutant. When they fail, the same tests therefore run again without the mutation, in
+  a new process and on a server reset the same way. If they fail there too, the mutant
+  is `suspicious`, not killed. A test that fails at random can still kill a mutant, as
+  without the service. Tests run in the order of their files; one that needs the data
+  left by another test ends as `suspicious` when Mutmut does not select both.
 - For the same reason the mutants of a shard run one at a time, and each imports the
   project itself (Mutmut `forkserver` isolation without warm-up, whatever the project
-  configures), so that none inherits a connection. Expect longer shards, and raise
+  configures), so that none inherits a connection. Expect longer shards, `timeouts`
+  if the project is slow to import and its tests are short, and raise
   `MUTATION_SHARD_PACE_SECONDS` if one reaches its timeout.
 - A server that cannot be prepared, or that was interrupted before the tests failed,
   makes the mutant `suspicious`, which is blocking. So does a test that disconnects

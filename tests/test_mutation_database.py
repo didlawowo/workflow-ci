@@ -57,9 +57,9 @@ def test_mutants_sharing_a_database_run_one_at_a_time(monkeypatch):
     assert options == "-p mutation_memory_guard -p mutation_database"
 
 
-def run_pytest(directory, environ):
+def run_pytest(directory, environ, *arguments):
     return subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"],
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *arguments],
         cwd=directory,
         env=limits.bounded_environment(environ),
         capture_output=True,
@@ -139,6 +139,45 @@ def test_any():
 def test_an_ordinary_failure_still_kills_the_mutant(tmp_path, database):
     (tmp_path / "test_any.py").write_text("def test_any():\n    assert False\n")
     assert run_pytest(tmp_path, database).returncode == 1
+
+
+def test_a_failure_counts_only_when_the_tests_pass_without_the_mutation(tmp_path, database):
+    database["MUTANT_UNDER_TEST"] = "store.x_save__mutmut_1"
+    test = tmp_path / "test_any.py"
+    test.write_text("import os\ndef test_any():\n    assert not os.environ['MUTANT_UNDER_TEST']\n")
+    assert run_pytest(tmp_path, database).returncode == 1
+    test.write_text("def test_any():\n    assert False\n")
+    result = run_pytest(tmp_path, database)
+    assert result.returncode == 35
+    assert "also fail without the mutation" in result.stderr
+
+
+def test_selected_tests_run_in_the_order_of_a_normal_run(tmp_path, database):
+    (tmp_path / "test_b.py").write_text(
+        "import pytest\n@pytest.mark.parametrize('v', ['z', 'a'])\ndef test_two(v): pass\ndef test_one(): pass\n"
+    )
+    (tmp_path / "test_a.py").write_text("def test_last(): pass\ndef test_other(): pass\n")
+    chosen = ["test_b.py::test_one", "test_b.py::test_two[a]", "test_a.py::test_last", "test_b.py::test_two[z]"]
+    ran = re.findall(r"^(\S+::\S+) PASSED", run_pytest(tmp_path, database, "-vv", *chosen).stdout, re.M)
+    assert ran == ["test_a.py::test_last", "test_b.py::test_two[z]", "test_b.py::test_two[a]", "test_b.py::test_one"]
+    assert run_pytest(tmp_path, database, "test_a.py::test_gone").returncode == 4
+
+
+def test_a_pytest_run_inside_a_test_leaves_the_database_to_the_session(tmp_path, database):
+    (tmp_path / "test_any.py").write_text(
+        PLUGIN_CONNECTION
+        + """
+import os
+import pytest
+
+def test_any():
+    address = os.environ["TEST_DATABASE_URL"]
+    assert pytest.main(["--co", "-q", __file__]) == 0
+    assert os.environ["TEST_DATABASE_URL"] == address
+"""
+    )
+    result = run_pytest(tmp_path, database)
+    assert result.returncode == 0, result.stdout
 
 
 def test_the_address_is_known_before_the_first_conftest_and_new_each_time(tmp_path, database):

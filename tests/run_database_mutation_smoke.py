@@ -69,6 +69,8 @@ def connection():
         assert opened.execute("SHOW work_mem").fetchone() == ("4MB",)
         opened.execute("ALTER SYSTEM SET work_mem = '5MB'")
         opened.execute("SELECT pg_reload_conf()")
+        opened.execute("ALTER ROLE ALL SET work_mem = '6MB'")
+        opened.execute("SELECT pg_create_physical_replication_slot('leaked', true)")
         yield opened
     # Outlives the session and empties the table of any session it can reach.
     subprocess.Popen([sys.executable, str(Path(__file__).with_name("outlive.py")), URL], start_new_session=True)
@@ -81,7 +83,8 @@ def stored(connection, value):
 
 def test_save(connection):
     save(connection, 1)
-    # A pytest started by a test keeps the database of the test.
+    # A pytest started by a test keeps the database of the test, and leaves it usable.
+    assert pytest.main(["--co", "-q", __file__]) == 0
     command = [sys.executable, "-m", "pytest", "--co", "-q", __file__]
     subprocess.run(command, check=True, preexec_fn=lambda: None)
     assert stored(connection, 2) == 1
@@ -89,6 +92,12 @@ def test_save(connection):
 
 def test_unchecked(connection):
     connection.execute("INSERT INTO kept VALUES (7)")
+    unchecked(connection)
+    assert stored(connection, 7) == 1
+
+
+def test_unchecked_after_the_other(connection):
+    # Only passes in the order of the file.
     unchecked(connection)
     assert stored(connection, 7) == 1
 """
