@@ -74,7 +74,8 @@ def _parsed_blocks(lines: list[str]) -> Iterator[tuple[int, ast.Module]]:
             except SyntaxError:
                 if last == len(bounds) - 1:
                     raise
-                step *= 2
+                # Doubling could skip every valid cut of a repeated pattern.
+                step += max(1, step // 16)
         yield bounds[first], tree
         first = last
 

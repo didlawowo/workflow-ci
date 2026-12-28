@@ -389,6 +389,14 @@ def test_extract_variants_should_survive_definitions_inside_strings_and_brackets
         inventory.extract_variants(fake + "def x_f__mutmut_1(:\n    pass\n")
 
 
+@pytest.mark.parametrize("templates", [0, 1, 2, 4, 40])
+def test_parsed_blocks_should_stay_small_when_mutants_contain_definitions(templates):
+    body = "def t(): pass\n" * templates
+    mutants = [f"def x_f__mutmut_{i}():\n    return '''\n{body}'''\n" for i in range(99)]
+    blocks = inventory._parsed_blocks("".join(mutants).splitlines(keepends=True))
+    assert max(len(tree.body) for _, tree in blocks) <= 2
+
+
 def test_survivor_proofs_extract_each_file_once_and_fail_on_missing_variant(
     tmp_path, monkeypatch
 ):
