@@ -73,6 +73,7 @@ def connection():
         opened.execute("SELECT pg_reload_conf()")
         opened.execute("ALTER ROLE ALL SET work_mem = '6MB'")
         opened.execute("SELECT pg_create_physical_replication_slot('leaked', true)")
+        opened.execute("SELECT pg_replication_origin_create('leaked')")
         yield opened
     # Outlives the session and empties the table of any session it can reach.
     subprocess.Popen([sys.executable, str(Path(__file__).with_name("outlive.py")), URL], start_new_session=True)

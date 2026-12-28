@@ -71,8 +71,8 @@ nothing changes. A pull request cannot set it.
   test that connects as `postgres` escapes the isolation described below.
 - A mutant failed by anything but its own change would count as killed. Every pytest
   session, hence every mutant, therefore starts on a server put back to its initial
-  state: databases, roles, replication slots and changed settings of earlier sessions
-  are removed, and `template1` is recreated from `template0` (what an image adds to it,
+  state: databases, roles, replication slots and origins, and changed settings of
+  earlier sessions are removed, and `template1` is recreated from `template0` (what an image adds to it,
   or sets with `ALTER SYSTEM`, is lost). A process that outlived an earlier mutant
   cannot connect again.
 - No reset covers everything, and Mutmut runs a different part of the tests for each

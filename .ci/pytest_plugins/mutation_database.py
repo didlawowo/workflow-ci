@@ -33,6 +33,8 @@ SUSPICIOUS = 35
 URL = "TEST_DATABASE_URL"
 _READY = "MUTATION_DATABASE_READY"
 _TIMEOUT_SECONDS = 60
+# Mutmut sessions that receive the selection of the project, not a list of tests.
+_WHOLE_SUITE = ("list_all_tests", "stats", "fail")
 _ROLES = "SELECT format('%I', rolname) FROM pg_roles WHERE rolname <> 'postgres' AND rolname !~ '^pg_'"
 _DATABASES = "SELECT format('%I', datname) FROM pg_database WHERE datname NOT IN ('template0', 'template1')"
 _OVERRIDES = "SELECT name FROM pg_settings WHERE sourcefile LIKE '%postgresql.auto.conf'"
@@ -41,6 +43,7 @@ _DISCONNECT_OTHERS = (
     " WHERE pid <> pg_backend_pid() AND backend_type IN ('client backend', 'walsender')"
 )
 _DROP_SLOTS = "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots"
+_DROP_ORIGINS = "SELECT pg_replication_origin_drop(roname) FROM pg_replication_origin"
 # Unlike ALTER DATABASE, also accepted for a database whose removal was interrupted.
 _UNPROTECT = "UPDATE pg_database SET datistemplate = false WHERE datname <> 'template0'"
 _CREATE_TEMPLATE1 = "CREATE DATABASE template1 TEMPLATE template0 IS_TEMPLATE true"
@@ -138,6 +141,7 @@ def _reset_server(role: str) -> _Connection:
         for name in kept.execute(_ROLES):
             kept.execute(f"DROP OWNED BY {name}")
             kept.execute(f"DROP ROLE {name}")
+        kept.execute(_DROP_ORIGINS)
         kept.execute("ALTER ROLE postgres RESET ALL")
         kept.execute("ALTER ROLE ALL RESET ALL")
         kept.execute(f"CREATE ROLE {role} SUPERUSER LOGIN")
@@ -230,8 +234,15 @@ def _file(nodeid: str) -> str:
     return nodeid.split("::", 1)[0]
 
 
+def _names(nodeid: str) -> set[str]:
+    """What selects this test: its identifier, its function without parameters, its classes."""
+    file, _, test = nodeid.partition("::")
+    parts = test.partition("[")[0].split("::")
+    return {nodeid, *("::".join([file, *parts[:end]]) for end in range(1, len(parts) + 1))}
+
+
 def _normal_order() -> list[str]:
-    """Files in the order of the last run of the whole suite, by this campaign."""
+    """Files in the order of the first run of the whole suite, by this campaign."""
     order = _Session.state and _Session.state / "order.json"
     return json.loads(order.read_text(encoding="utf-8")) if order and order.is_file() else []
 
@@ -243,7 +254,8 @@ def pytest_configure(config):
         pytest.exit(f"Test database not prepared: {_Session.error}", returncode=SUSPICIOUS)
     # Mutmut passes the tests one by one, in an order that changes. Those sharing
     # a table need the order of a normal run: collect the files, then filter.
-    if config.args and all("::" in argument for argument in config.args):
+    listed = config.args and all("::" in argument for argument in config.args)
+    if listed and _Session.mutant not in _WHOLE_SUITE:
         _Session.selected = frozenset(config.args)
         rank = {file: position for position, file in enumerate(_normal_order())}
         files = {_file(argument) for argument in config.args}
@@ -254,15 +266,20 @@ def pytest_configure(config):
 def pytest_collection_modifyitems(config, items):
     if not _Session.owned_by(config) or not _Session.selected:
         return
-    items[:] = [item for item in items if item.nodeid in _Session.selected]
-    if missing := _Session.selected - {item.nodeid for item in items}:
+    found = [(item, _names(item.nodeid) & _Session.selected) for item in items]
+    items[:] = [item for item, names in found if names]
+    if missing := _Session.selected.difference(*(names for _, names in found)):
         raise pytest.UsageError(f"not found: {min(missing)}")
 
 
 def pytest_collection_finish(session):
-    if _Session.owned_by(session.config) and _Session.state and not _Session.selected:
-        order = list(dict.fromkeys(_file(item.nodeid) for item in session.items))
-        (_Session.state / "order.json").write_text(json.dumps(order), encoding="utf-8")
+    if not _Session.owned_by(session.config) or not _Session.state or _Session.mutant not in _WHOLE_SUITE:
+        return
+    # The first one only: the "fail" session may stop before it collected everything.
+    order = _Session.state / "order.json"
+    if not order.exists():
+        files = list(dict.fromkeys(_file(item.nodeid) for item in session.items))
+        order.write_text(json.dumps(files), encoding="utf-8")
 
 
 def _record_failure(config: pytest.Config) -> None:

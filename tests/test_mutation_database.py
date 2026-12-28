@@ -198,11 +198,23 @@ def test_selected_tests_run_in_the_order_of_a_normal_run(tmp_path, database):
     ran = re.findall(r"^(\S+::\S+) PASSED", run_pytest(tmp_path, database, "-vv", *chosen).stdout, re.M)
     assert ran == ["test_a.py::test_last", "test_b.py::test_two[z]", "test_b.py::test_two[a]", "test_b.py::test_one"]
     assert run_pytest(tmp_path, database, "test_a.py::test_gone").returncode == 4
-    # The files follow the order of the last run of the whole suite, when there is one.
+    # The files follow the order of the first run of the whole suite, when there is one.
     environ = {**database, launcher.STATE: str(tmp_path)}
-    assert run_pytest(tmp_path, environ, "test_b.py", "test_a.py").returncode == 0
+    for session, files in (("stats", ["test_b.py", "test_a.py"]), ("fail", ["test_a.py"])):
+        assert run_pytest(tmp_path, {**environ, "MUTANT_UNDER_TEST": session}, *files).returncode == 0
     output = run_pytest(tmp_path, environ, "-vv", *chosen).stdout
     assert output.index("test_b.py::test_one PASSED") < output.index("test_a.py::test_last PASSED")
+
+
+@pytest.mark.parametrize("session", ["stats", ""])
+def test_a_project_may_select_classes_or_parametrized_functions(tmp_path, database, session):
+    (tmp_path / "test_any.py").write_text(
+        "import pytest\nclass TestK:\n    def test_in(self): pass\nclass TestKept:\n    def test_out(self): pass\n"
+        "@pytest.mark.parametrize('v', ['a::b', 'c'])\ndef test_two(v): pass\ndef test_two_out(): pass\n"
+    )
+    chosen = ["test_any.py::TestK", "test_any.py::test_two"]
+    result = run_pytest(tmp_path, {**database, "MUTANT_UNDER_TEST": session}, *chosen)
+    assert result.returncode == 0 and "3 passed" in result.stdout, result.stdout
 
 
 def test_a_pytest_run_inside_a_test_leaves_the_database_to_the_session(tmp_path, database):
