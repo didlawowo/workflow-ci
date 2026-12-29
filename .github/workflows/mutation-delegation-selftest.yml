@@ -81,9 +81,17 @@ jobs:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
           POSTGRES_HOST_AUTH_METHOD: trust
+          # In memory: every session rebuilds its databases, and on a busy disk
+          # flushing them takes longer than the tests.
+          PGDATA: /var/lib/test-database
         ports:
           - 5432/tcp
+        # The image has no init: its server is process 1 and adopts orphans. A
+        # health probe killed by its timeout leaves one, and the server takes its
+        # exit code 2 for a crash of its own and restarts, losing every session.
         options: >-
+          --init
+          --tmpfs /var/lib/test-database:size=1g
           --health-cmd "pg_isready -U postgres"
           --health-interval 2s
           --health-timeout 3s

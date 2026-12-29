@@ -267,3 +267,26 @@ def test_the_service_depends_on_the_repository_variable_only():
     jobs = yaml.safe_load((ROOT / ".github/workflows/mutation-campaign.yml").read_text())["jobs"]
     assert [name for name, job in jobs.items() if "services" in job] == ["shard"]
     assert jobs["shard"]["services"]["postgres"]["image"] == "${{ vars.MUTATION_POSTGRES_IMAGE }}"
+
+
+@pytest.mark.parametrize(
+    "workflow",
+    [
+        ".github/workflows/mutation-campaign.yml",
+        ".github/workflows/mutation-delegation-selftest.yml",
+        ".forgejo/workflows/python-postgres.yaml",
+    ],
+)
+def test_an_init_process_shields_the_server_from_orphan_health_probes(workflow):
+    jobs = yaml.safe_load((ROOT / workflow).read_text())["jobs"]
+    options = [job["services"]["postgres"]["options"].split() for job in jobs.values() if "services" in job]
+    assert options and all("--init" in option for option in options)
+
+
+@pytest.mark.parametrize(
+    "workflow, job", [("mutation-campaign", "shard"), ("mutation-delegation-selftest", "database-central-runner")]
+)
+def test_campaign_database_lives_in_bounded_memory(workflow, job):
+    jobs = yaml.safe_load((ROOT / f".github/workflows/{workflow}.yml").read_text())["jobs"]
+    service = jobs[job]["services"]["postgres"]
+    assert f"--tmpfs {service['env']['PGDATA']}:size=1g" in " ".join(service["options"].split())
