@@ -351,6 +351,9 @@ def validate(
                 "Changed web sources require Stryker evidence at the requested depth"
             )
         identity(web, base, head)
+        ignored = web["engine"].get("ignored")
+        if type(ignored) is not int or ignored != 0:
+            raise ValueError("Stryker must explicitly report zero ignored web mutants")
         measured = counts(web)
         if (
             web["scope"]["no_targets"]

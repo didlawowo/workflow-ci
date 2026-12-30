@@ -24,7 +24,7 @@ case "${MUTATION_WORKING_DIRECTORY:-.}" in
   *) export MUTATION_WORKING_DIRECTORY="${MUTATION_WORKING_DIRECTORY%/}/web" ;;
 esac
 echo "::notice::Changed web sources require Stryker in $MUTATION_WORKING_DIRECTORY."
-bash "$HERE/mutation-node.sh"
+MUTATION_MIXED_WEB=true bash "$HERE/mutation-node.sh"
 if [[ "$go_digest" != "$(sha256sum .quality/gremlins.json)" ]]; then
   echo "::error::Gremlins evidence changed during Stryker execution."
   exit 1

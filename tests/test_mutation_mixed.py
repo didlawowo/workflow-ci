@@ -46,7 +46,9 @@ def fixture(tmp_path, *, go=True, filename="price.ts", directory="."):
 
 def report(engine, base, head, total):
     return {
-        "engine": {"name": engine},
+        "engine": {"name": engine, "ignored": 0}
+        if engine == "stryker"
+        else {"name": engine},
         "scope": {"base_sha": base, "head_sha": head, "no_targets": not total},
         "depth": "medium",
         "stats": {"total": total, "killed": total, "survived": 0},
@@ -107,7 +109,8 @@ def test_both_runners_and_proofs_are_required(tmp_path, go, directory):
             "set -eu\n"
             f'[[ "$MUTATION_WORKING_DIRECTORY" == "{expected}" ]]\n'
             '[[ -z "${GITHUB_OUTPUT:-}" ]]\n'
-            "mkdir -p .quality\n"
+            + ('[[ "$MUTATION_MIXED_WEB" == true ]]\n' if runner == "node" else "")
+            + "mkdir -p .quality\n"
             f"echo '{json.dumps(report(engine, base, head, total))}' > .quality/{engine}.json\n"
         )
     run("run-mutation", repo)
@@ -159,3 +162,35 @@ def test_frontend_tests_only_do_not_trigger_stryker(tmp_path):
         report("gremlins", base, head, 2), "", repo, trusted, base, head
     )
     assert "engines" not in result
+
+
+def test_mixed_runner_rejects_ignored_even_with_one_kill(tmp_path):
+    repo, trusted, base, head = fixture(tmp_path)
+    raw = tmp_path / "report.json"
+    output = tmp_path / "stryker.json"
+    mutants = [{"status": "Killed"}, {"status": "Ignored"}]
+    raw.write_text(json.dumps({"files": {"price.ts": {"mutants": mutants}}}))
+    parser = (
+        (CI / "mutation-node.sh").read_text().rsplit("<<'PY'\n", 1)[1].split("\nPY")[0]
+    )
+    command = [sys.executable, "-", raw, output, base, head, "medium", "0"]
+    for mixed in ("false", "true"):
+        completed = subprocess.run(
+            command,
+            input=parser,
+            text=True,
+            capture_output=True,
+            env=dict(os.environ, MUTATION_MIXED_WEB=mixed),
+        )
+        web = json.loads(output.read_text())
+        if mixed == "false":
+            assert completed.returncode == 0
+            assert web["stats"]["total"] == 1
+        else:
+            assert completed.returncode != 0
+            assert web["stats"]["total"] == 2 and web["stats"]["other_bad"] == 1
+            assert web["engine"]["ignored"] == 1
+            web["stats"].update(total=1, other_bad=0)
+        data = dict(report("gremlins", base, head, 1), web=web)
+        with pytest.raises(ValueError, match="ignored"):
+            evidence.validate(data, "", repo, trusted, base, head)

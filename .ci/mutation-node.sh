@@ -209,6 +209,7 @@ fi
 
 python3 - "$REPORT" "$ROOT/.quality/stryker.json" "$BASE_SHA" "$HEAD_SHA" "$DEPTH" "$stryker_rc" <<'PY'
 import json
+import os
 import sys
 from collections import Counter
 from pathlib import Path
@@ -228,6 +229,9 @@ other_bad = sum(
     count for status, count in statuses.items()
     if status not in {'Killed', 'Survived', 'Timeout', 'NoCoverage', 'Ignored'}
 )
+mixed = os.environ.get('MUTATION_MIXED_WEB') == 'true'
+if mixed:
+    other_bad += statuses['Ignored']
 total = killed + survived + timeouts + not_covered + other_bad
 
 payload = {
@@ -243,6 +247,8 @@ payload = {
         'total': total,
     },
 }
+if mixed:
+    payload['engine']['ignored'] = statuses['Ignored']
 Path(out_path).write_text(json.dumps(payload, indent=2, sort_keys=True) + '\n', encoding='utf-8')
 
 print(f"Stryker evidence: {payload['stats']}")
