@@ -45,8 +45,30 @@ done
 # Fetch the exact execution commit plus the PR event base/head in one operation.
 # This preserves the graph needed by diff and secret-scanning gates without
 # downloading unrelated branches or creating mutable refs in the checkout.
-GIT_ASKPASS="$tmp/askpass" GIT_TERMINAL_PROMPT=0 \
-  git -C "$tmp/repository" -c credential.helper= fetch --no-tags --no-recurse-submodules origin "${FETCH_REFS[@]}"
+# Keep diagnostics private: transport errors can include the authenticated URL.
+delays=(15 60)
+protocol=()
+for attempt in 1 2 3; do
+  if LC_ALL=C GIT_ASKPASS="$tmp/askpass" GIT_TERMINAL_PROMPT=0 \
+    git -C "$tmp/repository" -c credential.helper= "${protocol[@]}" fetch --no-tags --no-recurse-submodules origin "${FETCH_REFS[@]}" 2>"$tmp/fetch.err"; then
+    break
+  else
+    status=$?
+  fi
+  if grep -Eiq 'authentication|permission denied|access denied|HTTP (401|403|404)|error: (401|403|404)|not our ref|unadvertised object|couldn.t find remote ref|repository .*not found' "$tmp/fetch.err" ||
+     ! grep -Eiq 'RPC failed|fetch-pack: unexpected disconnect|early EOF|curl 9[0-9]([^0-9]|$)' "$tmp/fetch.err"; then
+    echo "::error::checkout-source: fetch failed without a retryable transport error (exit $status). Check access and commit references."
+    exit "$status"
+  fi
+  if (( attempt == 3 )); then
+    echo "::error::checkout-source: fetch interrupted after $attempt attempts (exit $status)."
+    exit "$status"
+  fi
+  delay="${delays[attempt-1]}"
+  echo "::warning::checkout-source: fetch interrupted on attempt $attempt, retrying in ${delay}s."
+  sleep "$delay"
+  protocol=(-c http.version=HTTP/1.1)
+done
 git -C "$tmp/repository" -c advice.detachedHead=false checkout -q --detach "$CHECKOUT_REF"
 actual="$(git -C "$tmp/repository" rev-parse HEAD)"
 [[ "$actual" == "${CHECKOUT_REF,,}" ]] || { echo '::error::Checkout SHA mismatch'; exit 1; }
