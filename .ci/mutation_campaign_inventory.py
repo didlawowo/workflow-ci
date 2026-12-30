@@ -21,6 +21,7 @@ import sys
 from collections.abc import Iterator
 from pathlib import Path
 
+from mutation_campaign import partition, plan_digest
 from mutation_evidence import COUNTERS, digest_function
 from mutation_limits import (
     DATABASE_PORT,
@@ -28,7 +29,6 @@ from mutation_limits import (
     bounded_environment,
     limit_memory,
 )
-from mutation_campaign import partition, plan_digest
 from mutation_scope import _module_name, mutation_targets
 
 MUTANTS_PER_SHARD = max(1, int(os.environ.get("MUTATION_MUTANTS_PER_SHARD", "1200")))
@@ -172,6 +172,12 @@ def plan(
         return _empty_plan(base, head, directory)
     from mutation_scope import matches_function
 
+    # matches_function requires exact module equality. Group by that same
+    # identity before reading sources or asking Mutmut to generate variants.
+    by_module: dict[str, list[str]] = {}
+    for target in targets:
+        by_module.setdefault(target.partition(".*")[0], []).append(target)
+
     sources: dict[str, str] = {}
     mutants: dict[str, dict[str, str]] = {}
     seen: set[Path] = set()
@@ -197,23 +203,16 @@ def plan(
             # package names from native Mutmut IDs. Use the same project-relative
             # module identity as the scope and the engine (including src layouts).
             module = _module_name(relative)
-            in_scope = any(target.partition(".*")[0] == module for target in targets)
+            module_targets = by_module.get(module)
+            if not module_targets:
+                continue
             try:
                 code = source.read_text(encoding="utf-8")
                 mutated = mutate_file_contents(relative, code)
             except Exception as error:
-                # A source outside the PR scope must not abort the campaign,
-                # but a scoped file that cannot be planned is a hard failure
-                # (silently dropping it would hide its mutants).
-                if in_scope:
-                    raise InventoryError(
-                        f"Cannot plan scoped source {relative}: {error}"
-                    ) from error
-                print(
-                    f"WARN: ignoring unprocessable source outside the scope: {relative}",
-                    file=sys.stderr,
-                )
-                continue
+                raise InventoryError(
+                    f"Cannot plan scoped source {relative}: {error}"
+                ) from error
             if not mutated.mutant_names:
                 continue
             staged = mutated.code
@@ -221,7 +220,7 @@ def plan(
             file_mutants = 0
             for name in mutated.mutant_names:
                 key = f"{module}.{name}"
-                if not any(matches_function(key, target) for target in targets):
+                if not any(matches_function(key, target) for target in module_targets):
                     continue
                 if variants is None:
                     variants = extract_variants(staged)

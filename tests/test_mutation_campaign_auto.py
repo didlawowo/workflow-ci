@@ -2,9 +2,11 @@
 
 import importlib
 import os
-from pathlib import Path
 import subprocess
 import sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -330,6 +332,50 @@ def _git_repo(tmp_path):
     return repo, base, head
 
 
+@pytest.mark.parametrize("depth", ["medium", "high"])
+def test_plan_only_generates_variants_for_target_modules(tmp_path, monkeypatch, depth):
+    repo, _, _ = _git_repo(tmp_path)
+    core = repo / "src/pkg/core.py"
+    core.write_text("def calc(a, b): return a + b\ndef other(a): return a + 1\n")
+    (core.parent / "core_extra.py").write_text("def calc(a, b): return a * b\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "unchanged helper and sibling")
+    base = git(repo, "rev-parse", "HEAD")
+    core.write_text(core.read_text().replace("a + b", "a - b"))
+    git(repo, "commit", "-qam", "change calc")
+    head = git(repo, "rev-parse", "HEAD")
+
+    variants = {
+        "x_calc__mutmut_1": "def x_calc__mutmut_1(a, b): return a + b\n",
+        "x_other__mutmut_1": "def x_other__mutmut_1(a): return a - 1\n",
+    }
+    generate = Mock(
+        return_value=SimpleNamespace(
+            mutant_names=list(variants), code="".join(variants.values())
+        )
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "mutmut.mutation.file_mutation",
+        SimpleNamespace(mutate_file_contents=generate),
+    )
+    plan = inventory.plan(repo, base, head, ".", 0, depth)
+    mutation_campaign.validate_plan(plan, repo, base, head, ".", 1)
+    assert plan["sources"] == {"src/pkg/core.py": inventory.sha256(core.read_bytes())}
+    assert plan["mutants"] == {
+        f"pkg.core.{name}": {
+            "source": "src/pkg/core.py",
+            "mutant_sha256": inventory.digest_function(code, name),
+        }
+        for name, code in variants.items()
+        if depth == "high" or name == "x_calc__mutmut_1"
+    }
+    generate.assert_called_once_with("src/pkg/core.py", core.read_text())
+    generate.side_effect = ValueError("unreadable")
+    with pytest.raises(inventory.InventoryError, match="Cannot plan scoped source"):
+        inventory.plan(repo, base, head, ".", 0, depth)
+
+
 @pytest.mark.skipif(not HAVE_MUTMUT, reason="mutmut is not provisioned")
 def test_plan_should_return_empty_plan_when_auto_and_no_targets(tmp_path):
     repo, base, head = _git_repo(tmp_path)
@@ -354,7 +400,7 @@ def test_plan_should_skip_broken_sources_outside_the_scope(tmp_path):
         "def calc(a, b):\n    return a + b\n\ndef extra(a):\n    return a + 1\n"
     )
     # A syntax error and non-UTF-8 bytes in sources that the PR scope never
-    # targets must be skipped with a warning, not abort the whole campaign.
+    # targets must not be read by the planner.
     git(repo, "add", ".")
     git(repo, "commit", "-qm", "head")
     head = git(repo, "rev-parse", "HEAD")
