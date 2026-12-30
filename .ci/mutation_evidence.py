@@ -12,9 +12,9 @@ import copy
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import sys
+from pathlib import Path
 
 import go_mutation_sites
 from mutation_contract import read_json
@@ -195,6 +195,24 @@ def review_equivalents(
     return sorted(survivors)
 
 
+def requires_web(candidate: Path, trusted: Path, base: str, head: str) -> bool:
+    """A Go verdict cannot cover a nested Node project's production changes."""
+    if not any((root / "go.mod").is_file() for root in (trusted, candidate)):
+        return False
+    for root in (trusted, candidate):
+        web = root / "web"
+        if web.is_symlink() or (web / "package.json").is_symlink():
+            raise ValueError("Unsafe web project for Stryker")
+    if not any((root / "web/package.json").is_file() for root in (trusted, candidate)):
+        return False
+    web = candidate / "web"
+    if not web.is_dir() or not changed_engine_sources(web, base, head, "stryker"):
+        return False
+    if not (web / "package.json").is_file():
+        raise ValueError("Changed web sources require web/package.json for Stryker")
+    return True
+
+
 def validate(
     data: dict,
     diagnostics: str,
@@ -305,7 +323,7 @@ def validate(
     )
     if effective["survived"] != len(equivalents):
         raise ValueError("Mutation gate failed: unreviewed surviving mutants")
-    return {
+    result = {
         "stats": {
             key: effective[key]
             for key in ("killed", "survived", "timeouts", "suspicious", "total")
@@ -319,6 +337,32 @@ def validate(
         "reviewed_equivalents": equivalents,
         "validation": {"status": "pass", "unresolved": 0, "unreviewed_survivors": 0},
     }
+
+    if engine == "gremlins" and requires_web(
+        candidate_project, trusted_project, base, head
+    ):
+        web = data.get("web")
+        if (
+            not isinstance(web, dict)
+            or web.get("engine", {}).get("name") != "stryker"
+            or web.get("depth") != depth
+        ):
+            raise ValueError(
+                "Changed web sources require Stryker evidence at the requested depth"
+            )
+        identity(web, base, head)
+        measured = counts(web)
+        if (
+            web["scope"]["no_targets"]
+            or not measured["total"]
+            or measured["killed"] != measured["total"]
+        ):
+            raise ValueError("Stryker must measure and kill every web mutant")
+        result["engines"] = {"gremlins": result["stats"].copy(), "stryker": measured}
+        for key in result["stats"]:
+            result["stats"][key] += measured[key]
+        result["scope"]["no_targets"] = False
+    return result
 
 
 def changed_engine_sources(repo: Path, base: str, head: str, engine: str) -> bool:

@@ -316,6 +316,18 @@ an immutable published tag, never `main`.
 
 For how the mutation campaign is split into shards, why it lasts as long as it does and which settings change it, see [docs/mutation-shards.md](docs/mutation-shards.md).
 
+### Mixed Go and Node projects
+
+When mutation testing is required for a Go project containing `web/package.json`,
+a production JavaScript or TypeScript change under `web/` also runs the central
+Stryker runner. Keep a supported lockfile and a working test command in that
+directory. The configured Go runner must publish `.quality/gremlins.json` at
+the checkout root, including its no-target decision for a web-only change.
+The central Node runner writes `.quality/stryker.json` at the same root.
+Verification checks both reports against the pull request and publishes the
+combined counts and per-engine results. Missing or failing evidence from
+either engine blocks the check.
+
 ### Repository-specific mutation requests
 
 `MUTATION_EXECUTION_MODE` is an Actions repository variable, read by both
