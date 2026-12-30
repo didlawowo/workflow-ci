@@ -152,7 +152,25 @@ What a consumer repository controls:
 | `complexity:*` label | Sets the depth. `complexity:high` mutates whole modules, `medium` only changed functions. The largest effect on the number of mutants. |
 | PR size | Fewer changed functions or modules, fewer mutants. Splitting a large PR into smaller ones shortens each campaign. |
 | `MUTATION_SHARD_PACE_SECONDS`, `MUTATION_SHARD_SETUP_MINUTES` | Per-shard timeout only. Raise them if a shard is cancelled by its timeout. |
+| `mutation-blocking: false` | Input of `quality-evidence.yml`, default `true`. Makes the sharded Python campaign informative, see [Informative campaign](#informative-campaign). |
 | Tests | Faster or better targeted tests shorten every mutant. |
+
+### Informative campaign
+
+With `mutation-blocking: false`, the campaign still runs on every pull request, as
+the separate job "Mutation report (informative)". Surviving mutants, a failed
+mutation run and missing evidence become warnings. The trusted gate neither waits
+for it nor depends on it, and the quality report shows `execution: informative`.
+
+- `enable-independent-verification: true` is required: without it the gate would
+  check nothing, so it fails.
+- Only the sharded Python campaign is concerned. With `mutation-shards: 1`, or in a
+  Go or Node repository, a surviving mutant still turns the informative job red.
+- A shard cancelled by its timeout, a failed setup step (checkout, uv, database) or
+  an invalid mutation policy also stays red. None of these fails the trusted gate.
+- The calling workflow stays in progress until the campaign ends. A caller job that
+  `needs` the reusable workflow still waits for it, and a merge guard that requires
+  every check to be green must ignore this job explicitly.
 
 What belongs to workflow-ci or to the infrastructure, not to the consumer:
 

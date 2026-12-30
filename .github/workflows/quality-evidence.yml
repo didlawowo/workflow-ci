@@ -21,6 +21,11 @@ on:
         required: false
         type: number
         default: 0
+      mutation-blocking:
+        description: "Whether a failed mutation campaign blocks the trusted gate (default true). false keeps the campaign running on every pull request as a separate informative job: surviving mutants are warnings, and the trusted gate neither waits for it nor depends on it. Requires enable-independent-verification."
+        required: false
+        type: boolean
+        default: true
       working-directory:
         required: false
         type: string
@@ -112,11 +117,30 @@ concurrency:
 jobs:
   mutation:
     # A fork PR starts no job on an internal runner, even once approved.
-    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    if: inputs.mutation-blocking && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     name: "Mutation quality gate"
     with:
       scope-key: ${{ format('{0}-{1}', inputs.repo-type, inputs.working-directory) }}
       mutation-shards: ${{ inputs.mutation-shards }}
+      repo-type: ${{ inputs.repo-type }}
+      trusted-runner: ${{ inputs.runner }}
+      working-directory: ${{ inputs.working-directory }}
+    permissions:
+      contents: read
+      actions: read
+      issues: read
+      pull-requests: read
+    uses: $/.github/workflows/mutation-policy.yml
+
+  mutation-informative:
+    # Opt-in (mutation-blocking: false): no job of this workflow needs this one, so
+    # the trusted gate neither waits for it nor reads its verdict. A fork PR starts no job on an internal runner, even once approved.
+    if: (!inputs.mutation-blocking) && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    name: "Mutation report (informative)"
+    with:
+      scope-key: ${{ format('{0}-{1}', inputs.repo-type, inputs.working-directory) }}
+      mutation-shards: ${{ inputs.mutation-shards }}
+      blocking: false
       repo-type: ${{ inputs.repo-type }}
       trusted-runner: ${{ inputs.runner }}
       working-directory: ${{ inputs.working-directory }}
@@ -376,6 +400,7 @@ jobs:
           INDEPENDENT_ENABLED: ${{ inputs.enable-independent-verification }}
           SCOPE_RESULT: ${{ needs.change-scope.result }}
           SCOPE_REQUESTED: ${{ inputs.documentation-only-paths != '' }}
+          MUTATION_BLOCKING: ${{ inputs.mutation-blocking }}
           MUTATION_RESULT: ${{ needs.mutation.result }}
           MUTATION_REQUIRED: ${{ needs.mutation.outputs.required }}
           MUTATION_REPORT_FILE: ${{ needs.mutation.outputs.report-file }}
@@ -454,7 +479,18 @@ jobs:
             fail unexpected
           fi
 
-          if [[ "$MUTATION_RESULT" != "success" ]]; then
+          if [[ "${MUTATION_BLOCKING:-true}" != "true" ]]; then
+            echo "::notice::Mutation campaign is informative on this repository (mutation-blocking: false)."
+            if [[ "$MUTATION_RESULT" != "skipped" ]]; then
+              echo "::error::Mutation is informative but the blocking job did not skip: $MUTATION_RESULT"
+              fail unexpected
+            fi
+            if [[ "$INDEPENDENT_ENABLED" != "true" ]]; then
+              echo "::error::mutation-blocking: false requires enable-independent-verification: true, otherwise this gate would check nothing."
+              fail unexpected
+            fi
+            MUTATION_REQUIRED=false
+          elif [[ "$MUTATION_RESULT" != "success" ]]; then
             echo "::error::Mutation gate did not succeed: $MUTATION_RESULT"
             fail "$MUTATION_RESULT"
           fi
@@ -556,8 +592,8 @@ jobs:
           security-issues: ${{ needs.trusted-gate.outputs.issues }}
           security-scan-errors: ${{ needs.trusted-gate.outputs.errors }}
           mutation-report: ${{ needs.mutation.outputs.report-file != '' && format('.mutation-evidence/{0}', needs.mutation.outputs.report-file) || '' }}
-          mutation-required: ${{ needs.mutation.outputs.required || 'unknown' }}
-          mutation-result: ${{ needs.mutation.result || 'unknown' }}
+          mutation-required: ${{ !inputs.mutation-blocking && 'false' || needs.mutation.outputs.required || 'unknown' }}
+          mutation-result: ${{ !inputs.mutation-blocking && 'informative' || needs.mutation.result || 'unknown' }}
           tests-total: ${{ needs.independent-verification.outputs.tests-total }}
           tests-failed: ${{ needs.independent-verification.outputs.tests-failed }}
           tests-skipped: ${{ needs.independent-verification.outputs.tests-skipped }}

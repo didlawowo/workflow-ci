@@ -575,7 +575,7 @@ def test_quality_evidence_separates_blocking_gate_from_best_effort_publication()
         in publisher
     )
     assert (
-        "mutation-required: ${{ needs.mutation.outputs.required || 'unknown' }}"
+        "mutation-required: ${{ !inputs.mutation-blocking && 'false' || needs.mutation.outputs.required || 'unknown' }}"
         in publisher
     )
     assert "issues: write" not in publisher
@@ -834,3 +834,24 @@ def test_trusted_gate_reads_a_cascade_from_a_cancelled_scope_as_cancelled(tmp_pa
     env.update(PROJECT_TYPE="python", SCANS_RESULT="skipped", SECURITY_ISSUES="", PROJECT_ERRORS="")
     assert subprocess.run(["bash", "-c", script], env=env).returncode == 1
     assert output.read_text() == "status=cancelled\n"
+
+
+@pytest.mark.parametrize("mutation,quality,independent,passes", [
+    ("skipped", "success", "true", True), ("skipped", "failure", "true", False),
+    ("success", "success", "true", False), ("skipped", "skipped", "false", False)])
+def test_informative_mutation_never_holds_nor_hides_the_other_checks(mutation, quality, independent, passes):
+    jobs = yaml.safe_load(WORKFLOW.read_text())["jobs"]
+    assert not any("mutation-informative" in job.get("needs", []) for job in jobs.values())
+    assert jobs["mutation-informative"]["with"]["blocking"] is False
+    fork = " && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)"
+    assert jobs["mutation"]["if"] == "inputs.mutation-blocking" + fork
+    assert jobs["mutation-informative"]["if"] == "(!inputs.mutation-blocking)" + fork
+    for name, key in (("quality-evidence", "mutation-blocking"), ("mutation-policy", "blocking"), ("mutation-campaign", "blocking")):
+        text = (WORKFLOW.parent / f"{name}.yml").read_text()
+        assert yaml.load(text, yaml.BaseLoader)["on"]["workflow_call"]["inputs"][key]["default"] == "true"
+    assert "blocking: ${{ inputs.blocking }}" in (WORKFLOW.parent / "mutation-policy.yml").read_text()
+    env = {"PATH": os.environ["PATH"], "GITHUB_OUTPUT": os.devnull, "SCOPE_REQUESTED": "false", "SCOPE_RESULT": "skipped",
+           "INDEPENDENT_ENABLED": independent, "QUALITY_RESULT": quality, "MUTATION_BLOCKING": "false",
+           "MUTATION_RESULT": mutation, "MUTATION_REQUIRED": "", "MUTATION_REPORT_FILE": "", "MUTATION_REPORT_PRESENT": "false"}
+    script = jobs["trusted-gate"]["steps"][0]["run"]
+    assert (subprocess.run(["bash", "-c", script], env=env).returncode == 0) is passes

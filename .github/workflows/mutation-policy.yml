@@ -23,6 +23,11 @@ on:
         required: false
         type: number
         default: 0
+      blocking:
+        description: "false turns the verdict of the complete Python campaign into warnings; other modes keep their own job result"
+        required: false
+        type: boolean
+        default: true
       repo-type:
         description: "Repository family used to route automatic mode (python routes to the campaign)"
         required: false
@@ -63,6 +68,7 @@ jobs:
       runner: ${{ inputs.trusted-runner || vars.RUNNER || format('arc-runner-{0}', github.event.repository.name) }}
       working-directory: ${{ inputs.working-directory || '.' }}
       shards: ${{ inputs.mutation-shards }}
+      blocking: ${{ inputs.blocking }}
     permissions:
       contents: read
       issues: read
