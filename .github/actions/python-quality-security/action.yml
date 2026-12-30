@@ -249,6 +249,6 @@ runs:
         name: python-quality-reports
         path: |
           ${{ inputs.working-directory }}/mypy-report.xml
-          ${{ inputs.working-directory }}/bandit-report.json
+          ${{ inputs.run-bandit == 'true' && format('{0}/bandit-report.json', inputs.working-directory) || '' }}
           ${{ inputs.working-directory }}/safety-report.json
         retention-days: 7

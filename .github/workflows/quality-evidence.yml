@@ -400,11 +400,25 @@ jobs:
               echo "::error::Isolated security evidence is missing or inconsistent."
               fail evidence
             fi
-            if [[ "$SECURITY_ISSUES" =~ ^[0-9]{1,9}$ && "$PROJECT_ERRORS" =~ ^[0-9]{1,9}$ && "${SCAN_ISSUES:-0}" =~ ^[0-9]{1,9}$ && "${SCAN_ERRORS:-0}" =~ ^[0-9]{1,9}$ ]]; then
-              echo "issues=$((10#$SECURITY_ISSUES + 10#${SCAN_ISSUES:-0}))" >> "$GITHUB_OUTPUT"
-              echo "errors=$((10#$PROJECT_ERRORS + 10#${SCAN_ERRORS:-0}))" >> "$GITHUB_OUTPUT"
-            elif [[ "$QUALITY_RESULT" == success ]]; then
-              fail evidence
+            if [[ "$QUALITY_RESULT" == success || "$QUALITY_RESULT" == failure ]]; then
+              issues=0
+              errors=0
+              add_counts() {
+                if [[ "$1" =~ ^[0-9]{1,9}$ && "$2" =~ ^[0-9]{1,9}$ ]]; then
+                  issues=$((issues + 10#$1))
+                  errors=$((errors + 10#$2))
+                else
+                  errors=$((errors + 1))
+                  fail evidence
+                fi
+              }
+              add_counts "$SECURITY_ISSUES" "$PROJECT_ERRORS"
+              if [[ "$PROJECT_TYPE" == python && "$SCANS_RESULT" != cancelled ]]; then
+                add_counts "$SCAN_ISSUES" "$SCAN_ERRORS"
+              fi
+              echo "issues=$issues" >> "$GITHUB_OUTPUT"
+              echo "errors=$errors" >> "$GITHUB_OUTPUT"
+              if (( errors > 0 )); then fail evidence; fi
             fi
             if [[ "$QUALITY_RESULT" != "success" ]]; then
               echo "::error::Independent quality execution did not succeed: $QUALITY_RESULT"

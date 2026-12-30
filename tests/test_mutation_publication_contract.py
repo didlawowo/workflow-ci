@@ -264,6 +264,9 @@ def test_scans_and_verdict_never_share_the_test_job():
     assert gate["env"]["SCANS_RESULT"] == "${{ needs.python-scans.result }}"
     assert gate["env"]["SCAN_ISSUES"] == "${{ needs.python-scans.outputs.issues }}"
     assert "env." not in str(gate["env"])
+    action = ROOT / ".github/actions/python-quality-security/action.yml"
+    upload = yaml.safe_load(action.read_text())["runs"]["steps"][-1]
+    assert "inputs.run-bandit == 'true' && format(" in upload["with"]["path"]
 
 
 @pytest.mark.parametrize(
@@ -312,6 +315,8 @@ def test_isolated_scan_gate_fails_closed(tmp_path, change):
     )
     assert (result.returncode == 0) == (not change)
     assert ("status=pass" in output.read_text()) == (not change)
+    if change in ({"SCAN_ERRORS": ""}, {"SECURITY_ISSUES": "bad"}):
+        assert "errors=1" in output.read_text().splitlines()
 
 
 def test_bandit_runs_outside_project_config_and_detects_scan_errors(tmp_path):
