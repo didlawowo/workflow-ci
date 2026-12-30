@@ -1,0 +1,84 @@
+name: Isolated Python security checks
+description: Scan an untouched checkout without installing the project or running tests
+inputs:
+  working-directory:
+    description: Relative project directory
+    required: true
+  bandit-paths:
+    description: Relative application paths for Bandit
+    required: true
+outputs:
+  issues:
+    description: Confirmed security findings
+    value: ${{ steps.summary.outputs.issues }}
+  errors:
+    description: Scans without a reliable result
+    value: ${{ steps.summary.outputs.errors }}
+runs:
+  using: composite
+  steps:
+    - name: Scan secrets on the event history
+      id: secrets-scan
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/../python-quality-security/trufflehog.sh"
+    - name: Scan application sources with Bandit
+      if: ${{ !cancelled() }}
+      shell: bash
+      id: bandit
+      env:
+        PROJECT: ${{ inputs.working-directory }}
+        SOURCE: ${{ inputs.bandit-paths }}
+        UV_NO_CONFIG: "1"
+      run: |
+        set -euo pipefail
+        cd "$RUNNER_TEMP"
+        root="$(realpath "$GITHUB_WORKSPACE")"
+        project="$(realpath "$root/$PROJECT")"
+        [[ "$project/" == "$root/"* && "$SOURCE" != *$'\n'* ]]
+        read -r -a paths <<< "$SOURCE"
+        (( ${#paths[@]} > 0 ))
+        targets=()
+        for path in "${paths[@]}"; do
+          target="$(realpath "$project/$path")"
+          [[ "$target/" == "$project/"* ]]
+          [[ -e "$target" ]]
+          targets+=("$target")
+        done
+        report="$(mktemp "$RUNNER_TEMP/bandit.XXXXXX")"
+        echo "report=$report" >> "$GITHUB_OUTPUT"
+        rc=0
+        uvx --no-config --from bandit==1.9.4 bandit -r "${targets[@]}" -ll -f json -o "$report" --skip B104,B311 || rc=$?
+        jq -e '(.errors == []) and (.results | type == "array") and (.metrics._totals.loc | type == "number")' "$report" >/dev/null
+        count="$(jq '.results | length' "$report")"
+        (( (rc == 0 && count == 0) || (rc == 1 && count > 0) ))
+        echo "findings=$count" >> "$GITHUB_OUTPUT"
+        (( count == 0 ))
+    - name: Record isolated findings
+      id: summary
+      if: always()
+      shell: bash
+      env:
+        SECRETS_COUNT: ${{ steps.secrets-scan.outputs.findings }}
+        SECRETS_STATUS: ${{ steps.secrets-scan.outputs.status }}
+        BANDIT_COUNT: ${{ steps.bandit.outputs.findings }}
+      run: |
+        set -euo pipefail
+        errors=0
+        if [[ "$SECRETS_STATUS" != success && "$SECRETS_STATUS" != findings ]] || [[ ! "$SECRETS_COUNT" =~ ^[0-9]+$ ]]; then
+          errors=1
+          SECRETS_COUNT=0
+        fi
+        if [[ ! "$BANDIT_COUNT" =~ ^[0-9]+$ ]]; then
+          errors=$((errors + 1))
+          BANDIT_COUNT=0
+        fi
+        echo "issues=$((SECRETS_COUNT + BANDIT_COUNT))" >> "$GITHUB_OUTPUT"
+        echo "errors=$errors" >> "$GITHUB_OUTPUT"
+        (( errors == 0 && SECRETS_COUNT + BANDIT_COUNT == 0 ))
+    - uses: actions/upload-artifact@v6
+      if: always() && steps.bandit.outputs.report != ''
+      continue-on-error: true
+      with:
+        name: isolated-bandit-${{ github.run_id }}-${{ github.run_attempt }}
+        path: ${{ steps.bandit.outputs.report }}
+        retention-days: 7

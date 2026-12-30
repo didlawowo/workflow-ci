@@ -45,6 +45,13 @@ def test_trusted_gate_is_independent_from_publication(
         ["bash", "-c", gate["run"]],
         env={
             **os.environ,
+            "PROJECT_TYPE": "go",
+            "QUALITY_STATUS": "true",
+            "TEST_STATUS": "success",
+            "DOCS_ONLY": "false",
+            "SECURITY_ISSUES": "0",
+            "PROJECT_ERRORS": "0",
+            "SONAR_REQUIRED": "false",
             "QUALITY_RESULT": quality_result,
             "INDEPENDENT_ENABLED": independent,
             "SCOPE_RESULT": "skipped",
@@ -217,6 +224,13 @@ def test_trusted_gate_enforces_the_change_scope(scope_requested, scope_result, s
         ["bash", "-c", gate["run"]],
         env={
             **os.environ,
+            "PROJECT_TYPE": "go",
+            "QUALITY_STATUS": "true",
+            "TEST_STATUS": "success",
+            "DOCS_ONLY": "false",
+            "SECURITY_ISSUES": "0",
+            "PROJECT_ERRORS": "0",
+            "SONAR_REQUIRED": "false",
             "QUALITY_RESULT": "success",
             "INDEPENDENT_ENABLED": "true",
             "SCOPE_RESULT": scope_result,
@@ -231,3 +245,114 @@ def test_trusted_gate_enforces_the_change_scope(scope_requested, scope_result, s
         capture_output=True,
     )
     assert (completed.returncode == 0) is success
+
+
+def test_scans_and_verdict_never_share_the_test_job():
+    jobs = yaml.safe_load(
+        (ROOT / ".github/workflows/quality-evidence.yml").read_text()
+    )["jobs"]
+    scans = jobs["python-scans"]
+    assert scans["permissions"] == {"contents": "read"}
+    assert scans["needs"] == ["change-scope"]
+    assert [step["uses"] for step in scans["steps"]] == [
+        "$/.github/actions/setup-uv",
+        "$/.github/actions/checkout-source",
+        "$/.github/actions/isolated-python-scans",
+    ]
+    assert "python-scans" in jobs["trusted-gate"]["needs"]
+    gate = jobs["trusted-gate"]["steps"][0]
+    assert gate["env"]["SCANS_RESULT"] == "${{ needs.python-scans.result }}"
+    assert gate["env"]["SCAN_ISSUES"] == "${{ needs.python-scans.outputs.issues }}"
+    assert "env." not in str(gate["env"])
+    action = ROOT / ".github/actions/python-quality-security/action.yml"
+    upload = yaml.safe_load(action.read_text())["runs"]["steps"][-1]
+    assert "inputs.run-bandit == 'true' && format(" in upload["with"]["path"]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {},
+        {"SCANS_RESULT": "failure"},
+        {"SCANS_RESULT": "skipped"},
+        {"SCAN_ERRORS": ""},
+        {"SCAN_ISSUES": "1"},
+        {"TEST_STATUS": "failure"},
+        {"QUALITY_STATUS": "false"},
+        {"SONAR_REQUIRED": "true", "SONAR_STATUS": "failure"},
+        {"SECURITY_ISSUES": "bad"},
+        {"SCANS_RESULT": "cancelled"},
+    ],
+)
+def test_isolated_scan_gate_fails_closed(tmp_path, change):
+    jobs = yaml.safe_load(
+        (ROOT / ".github/workflows/quality-evidence.yml").read_text()
+    )["jobs"]
+    output = tmp_path / "out"
+    env = dict(
+        PATH=os.environ["PATH"],
+        PROJECT_TYPE="python",
+        QUALITY_STATUS="true",
+        DOCS_ONLY="false",
+        TEST_STATUS="success",
+        SONAR_REQUIRED="false",
+        SECURITY_ISSUES="0",
+        PROJECT_ERRORS="0",
+        SCAN_ISSUES="0",
+        SCAN_ERRORS="0",
+        SCANS_RESULT="success",
+        QUALITY_RESULT="success",
+        INDEPENDENT_ENABLED="true",
+        SCOPE_RESULT="skipped",
+        SCOPE_REQUESTED="false",
+        MUTATION_RESULT="success",
+        MUTATION_REQUIRED="false",
+        GITHUB_OUTPUT=str(output),
+    )
+    env.update(change)
+    result = subprocess.run(
+        ["bash", "-c", jobs["trusted-gate"]["steps"][0]["run"]], env=env
+    )
+    assert (result.returncode == 0) == (not change)
+    assert ("status=pass" in output.read_text()) == (not change)
+    if change in ({"SCAN_ERRORS": ""}, {"SECURITY_ISSUES": "bad"}):
+        assert "errors=1" in output.read_text().splitlines()
+
+
+def test_bandit_runs_outside_project_config_and_detects_scan_errors(tmp_path):
+    action = ROOT / ".github/actions/isolated-python-scans/action.yml"
+    steps = yaml.safe_load(action.read_text())["runs"]["steps"]
+    bandit = next(s for s in steps if s.get("id") == "bandit")
+    workspace = tmp_path / "workspace"
+    source = workspace / "nested/src"
+    source.mkdir(parents=True)
+    (source / "sample.py").write_text("value = 1")
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    tool = tmp_path / "uvx"
+    tool.write_text(
+        """#!/usr/bin/env bash
+set -eu
+[[ "$PWD" == "$RUNNER_TEMP" && "$UV_NO_CONFIG" == 1 ]]
+[[ "$1" == --no-config && "$6" == "$GITHUB_WORKSPACE/nested/src" ]]
+while [[ "$1" != -o ]]; do shift; done
+printf '%s' "$REPORT" > "$2"
+"""
+    )
+    tool.chmod(0o700)
+    env = dict(
+        os.environ,
+        PATH=f"{tmp_path}:{os.environ['PATH']}",
+        PROJECT="nested",
+        SOURCE="src",
+        RUNNER_TEMP=str(temp.resolve()),
+        GITHUB_WORKSPACE=str(workspace.resolve()),
+        GITHUB_OUTPUT=str(tmp_path / "output"),
+        UV_NO_CONFIG=bandit["env"]["UV_NO_CONFIG"],
+    )
+    for errors in ([], ["unreadable"]):
+        env["REPORT"] = json.dumps(
+            {"errors": errors, "results": [], "metrics": {"_totals": {"loc": 1}}}
+        )
+        result = subprocess.run(["bash", "-c", bandit["run"]], env=env, cwd=workspace)
+        assert (result.returncode == 0) == (not errors)

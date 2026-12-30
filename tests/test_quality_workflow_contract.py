@@ -549,7 +549,7 @@ def test_quality_evidence_separates_blocking_gate_from_best_effort_publication()
     assert "repository: didlawowo/workflow-ci" not in execution
 
     assert 'name: "Trusted quality gate"' in gate
-    assert "needs: [change-scope, independent-verification, mutation]" in gate
+    assert "needs: [change-scope, independent-verification, mutation, python-scans]" in gate
     assert "QUALITY_RESULT: ${{ needs.independent-verification.result }}" in gate
     assert "MUTATION_RESULT: ${{ needs.mutation.result }}" in gate
     assert 'echo "status=pass" >> "$GITHUB_OUTPUT"' in gate
@@ -793,15 +793,9 @@ def test_documentation_only_flag_never_comes_from_the_job_environment():
     assert "DOCUMENTATION_ONLY:" not in content
     jobs = yaml.safe_load(content)["jobs"]
     assert "env" not in jobs["independent-verification"]
-    enforce = next(
-        s
-        for s in jobs["independent-verification"]["steps"]
-        if s.get("name") == "Enforce independent verification"
-    )
-    assert (
-        "TRUSTED_DOCUMENTATION_ONLY=\"${{ needs.change-scope.outputs.documentation-only == 'true' }}\""
-        in enforce["run"]
-    )
+    gate = jobs["trusted-gate"]["steps"][0]
+    assert gate["env"]["DOCS_ONLY"] == "${{ needs.change-scope.outputs.documentation-only == 'true' }}"
+    assert "steps." not in gate["run"]
 
 
 def test_campaign_artifacts_survive_a_rerun_of_failed_jobs():
@@ -824,8 +818,10 @@ def test_trusted_gate_reports_cancelled_only_without_real_failure(tmp_path, qual
     env = {"PATH": os.environ["PATH"], "GITHUB_OUTPUT": str(output), "SCOPE_REQUESTED": "false", "SCOPE_RESULT": "skipped",
            "INDEPENDENT_ENABLED": "true", "QUALITY_RESULT": quality, "MUTATION_RESULT": mutation, "MUTATION_REQUIRED": "true",
            "MUTATION_REPORT_FILE": "r" if report == "true" else "", "MUTATION_REPORT_PRESENT": report}
+    env.update(PROJECT_TYPE="go", QUALITY_STATUS="true", SECURITY_ISSUES="0",
+               PROJECT_ERRORS="0", DOCS_ONLY="false", TEST_STATUS="success", SONAR_REQUIRED="false")
     code = subprocess.run(["bash", "-c", script], env=env, capture_output=True).returncode
-    assert (code == 0) == (status == "pass") and output.read_text() == f"status={status}\n"
+    assert (code == 0) == (status == "pass") and output.read_text().splitlines()[-1] == f"status={status}"
 
 
 def test_trusted_gate_reads_a_cascade_from_a_cancelled_scope_as_cancelled(tmp_path):
@@ -835,5 +831,6 @@ def test_trusted_gate_reads_a_cascade_from_a_cancelled_scope_as_cancelled(tmp_pa
     env = {"PATH": os.environ["PATH"], "GITHUB_OUTPUT": str(output), "SCOPE_REQUESTED": "true", "SCOPE_RESULT": "cancelled",
            "INDEPENDENT_ENABLED": "true", "QUALITY_RESULT": "skipped", "MUTATION_RESULT": "cancelled", "MUTATION_REQUIRED": "",
            "MUTATION_REPORT_FILE": "", "MUTATION_REPORT_PRESENT": "false"}
+    env.update(PROJECT_TYPE="python", SCANS_RESULT="skipped", SECURITY_ISSUES="", PROJECT_ERRORS="")
     assert subprocess.run(["bash", "-c", script], env=env).returncode == 1
     assert output.read_text() == "status=cancelled\n"
