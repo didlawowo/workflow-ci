@@ -316,6 +316,23 @@ an immutable published tag, never `main`.
 
 For how the mutation campaign is split into shards, why it lasts as long as it does and which settings change it, see [docs/mutation-shards.md](docs/mutation-shards.md).
 
+### Changed-line mutation scope
+
+Set the Actions repository variable `MUTATION_CHANGED_LINES_ONLY=true` to
+limit the central Python campaign and Node runner on pull requests. The default
+is off. With automatic execution, a low complexity label no longer exempts a
+supported production change. Explicit on-demand execution remains on demand.
+Depth still classifies risk. Verdicts and survivor proof requirements still apply.
+
+- Python campaigns (automatic shards or more than one shard) compare the
+  generated variant with the candidate function at either depth. A deletion,
+  ambiguous location or no locally attributable variant retains the function.
+  An empty automatic plan still needs independent verification.
+- Node uses changed ranges even at high depth. A deletion with no new line
+  keeps the file because the diff alone cannot identify its enclosing function.
+- Go keeps the existing Gremlins diff filter. Single-worker legacy Python
+  entrypoints, custom planners and scheduled campaigns retain their own scope.
+
 ### Repository-specific mutation requests
 
 `MUTATION_EXECUTION_MODE` is an Actions repository variable, read by both

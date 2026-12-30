@@ -73,6 +73,7 @@ jobs:
           POLICY_REPOSITORY: ${{ github.repository }}
           POLICY_TOKEN: ${{ github.token }}
           POLICY_EVENT_PATH: ${{ github.event_path }}
+          MUTATION_CHANGED_LINES_ONLY: ${{ vars.MUTATION_CHANGED_LINES_ONLY || 'false' }}
           MUTATION_EXECUTION_MODE: ${{ vars.MUTATION_EXECUTION_MODE || 'automatic' }}
         run: uv run --no-project --python 3.12 python .workflow-ci/.github/scripts/mutation_policy.py classify
       - name: Generate expected mutant inventory from protected planner
@@ -81,6 +82,7 @@ jobs:
         env:
           MUTATION_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           MUTATION_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MUTATION_CHANGED_LINES_ONLY: ${{ vars.MUTATION_CHANGED_LINES_ONLY || 'false' }}
           MUTATION_DEPTH: ${{ steps.policy.outputs.depth }}
           DIRECTORY: ${{ inputs.working-directory }}
           SHARDS: ${{ inputs.shards }}
@@ -191,6 +193,7 @@ jobs:
         env:
           MUTATION_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           MUTATION_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MUTATION_CHANGED_LINES_ONLY: ${{ vars.MUTATION_CHANGED_LINES_ONLY || 'false' }}
           MUTATION_DEPTH: ${{ needs.plan.outputs.depth }}
           DIRECTORY: ${{ inputs.working-directory }}
           SHARDS: ${{ needs.plan.outputs.shard-count }}
@@ -273,6 +276,7 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           DIRECTORY: ${{ inputs.working-directory }}
           SHARDS: ${{ needs.plan.outputs.shard-count }}
+          MUTATION_CHANGED_LINES_ONLY: ${{ vars.MUTATION_CHANGED_LINES_ONLY || 'false' }}
           DEPTH: ${{ needs.plan.outputs.depth }}
         run: |
           set -euo pipefail

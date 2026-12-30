@@ -69,6 +69,7 @@ jobs:
       - name: Classify mutation depth
         id: policy
         env:
+          MUTATION_CHANGED_LINES_ONLY: ${{ vars.MUTATION_CHANGED_LINES_ONLY || 'false' }}
           POLICY_PROVIDER: github
           POLICY_API_URL: ${{ github.api_url }}
           POLICY_REPOSITORY: ${{ github.repository }}
@@ -144,6 +145,7 @@ jobs:
         env:
           MUTATION_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           MUTATION_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MUTATION_CHANGED_LINES_ONLY: ${{ vars.MUTATION_CHANGED_LINES_ONLY || 'false' }}
           MUTATION_DEPTH: ${{ steps.policy.outputs.depth }}
           MUTATION_WORKING_DIRECTORY: ${{ inputs.working-directory }}
           MUTATION_NODE_TEST_COMMAND: ${{ inputs.test-command }}

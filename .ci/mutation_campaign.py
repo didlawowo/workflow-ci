@@ -209,6 +209,9 @@ def aggregate(
     # every survivor of that scope, so scope the review with the same depth
     # passed to validate below; a narrower filter would drop survivors the
     # verifier still demands (deep campaigns over unchanged functions).
+    if os.environ.get("MUTATION_CHANGED_LINES_ONLY") == "true":
+        # Both depths now require evidence for the touched functions.
+        depth = "medium"
     targets = (
         mutation_targets(
             project(repo, directory),

@@ -429,3 +429,12 @@ def test_deep_campaign_keeps_unchanged_function_survivors_in_verifier_scope(
     assert result["reviewed_equivalents"] == sorted(keys)
     assert result["stats"]["survived"] == 2
     assert result["raw_stats"]["survived"] == 2
+
+
+def test_changed_lines_verifies_high_against_touched_functions(complete, monkeypatch):
+    plan, fragments, repo, trusted, base, head = complete
+    monkeypatch.setenv("MUTATION_CHANGED_LINES_ONLY", "true")
+    result = campaign.aggregate(
+        plan, fragments, repo, trusted, base, head, ".", "high", 3
+    )
+    assert result["campaign"]["expected_mutants"] == 30
