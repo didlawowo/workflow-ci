@@ -333,6 +333,18 @@ Depth still classifies risk. Verdicts and survivor proof requirements still appl
 - Go keeps the existing Gremlins diff filter. Single-worker legacy Python
   entrypoints, custom planners and scheduled campaigns retain their own scope.
 
+### Mixed Go and Node projects
+
+When mutation testing is required for a Go project containing `web/package.json`,
+a production JavaScript or TypeScript change under `web/` also runs the central
+Stryker runner. Keep a supported lockfile and a working test command in that
+directory. The configured Go runner must publish `.quality/gremlins.json` at
+the checkout root, including its no-target decision for a web-only change.
+The central Node runner writes `.quality/stryker.json` at the same root.
+Verification checks both reports against the pull request and publishes the
+combined counts and per-engine results. Missing or failing evidence from
+either engine blocks the check.
+
 ### Repository-specific mutation requests
 
 `MUTATION_EXECUTION_MODE` is an Actions repository variable, read by both
