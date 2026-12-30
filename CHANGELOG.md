@@ -4,6 +4,29 @@ All notable changes to this project are documented here.
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 and follows the [Conventional Commits](https://www.conventionalcommits.org) spec.
 
+## [1.31.0] - 2026-12-30
+
+### Bug Fixes
+
+- *(quality)* Isoler les scans Python et la décision des tests (#361)
+
+- *(mutation)* Contrôler Go et le front web des projets mixtes (#360)
+
+- *(checkout)* Limiter les reprises aux interruptions réseau (#359)
+
+
+### Features
+
+- *(quality)* Allow an informative mutation campaign (#354)
+
+- *(mutation)* Cibler les lignes modifiées sur option du dépôt (#358)
+
+
+### Performance
+
+- *(mutation)* Éviter la génération des variantes hors périmètre (#357)
+
+
 ## [1.30.1] - 2026-12-29
 
 ### Bug Fixes
