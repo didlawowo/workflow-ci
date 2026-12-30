@@ -184,7 +184,7 @@ runs:
         if [ "${{ steps.ruff-format.outputs.status }}" != "passed" ]; then
           QUALITY_PASSED=false
         fi
-        if [ -f bandit-report.json ]; then
+        if [ "${{ inputs.run-bandit }}" = "true" ] && [ -f bandit-report.json ]; then
           BANDIT_ISSUES=$(jq '.results | length' bandit-report.json 2>/dev/null || echo 0)
           SECURITY_ISSUES=$((SECURITY_ISSUES + BANDIT_ISSUES))
         fi
