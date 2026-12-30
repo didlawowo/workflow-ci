@@ -29,6 +29,7 @@ from mutation_limits import (
     bounded_environment,
     limit_memory,
 )
+from mutation_python_lines import excluded_variants
 from mutation_scope import _module_name, mutation_targets
 
 MUTANTS_PER_SHARD = max(1, int(os.environ.get("MUTATION_MUTANTS_PER_SHARD", "1200")))
@@ -159,9 +160,20 @@ def plan(
 ) -> dict:
     from mutmut.mutation.file_mutation import mutate_file_contents
 
+    lines_only = os.environ.get("MUTATION_CHANGED_LINES_ONLY") == "true"
+    if lines_only and depth == "high":
+        depth = "medium"
+    changed: dict[str, set[int]] = {}
+    deletions: dict[str, set[int]] = {}
     targets = list(
         mutation_targets(
-            project_root, base, head, depth=depth, source_root=project_root
+            project_root,
+            base,
+            head,
+            depth=depth,
+            source_root=project_root,
+            line_changes=changed if lines_only else None,
+            deletions=deletions if lines_only else None,
         )
     )
     if not targets:
@@ -180,6 +192,7 @@ def plan(
 
     sources: dict[str, str] = {}
     mutants: dict[str, dict[str, str]] = {}
+    excluded: set[str] = set()
     seen: set[Path] = set()
     for root in _source_paths(project_root):
         # Mutmut accepts both directories and individual files in
@@ -217,7 +230,7 @@ def plan(
                 continue
             staged = mutated.code
             variants: dict[str, str] | None = None
-            file_mutants = 0
+            file_mutants: list[str] = []
             for name in mutated.mutant_names:
                 key = f"{module}.{name}"
                 if not any(matches_function(key, target) for target in module_targets):
@@ -239,9 +252,21 @@ def plan(
                     "source": relative,
                     "mutant_sha256": digest_function(variants[name], name),
                 }
-                file_mutants += 1
+                file_mutants.append(name)
             if file_mutants:
                 sources[relative] = sha256(source.read_bytes())
+                if lines_only and variants is not None:
+                    outside = excluded_variants(
+                        code,
+                        variants,
+                        file_mutants,
+                        changed.get(relative, set()),
+                        deletions.get(relative, set()),
+                    )
+                    excluded.update(f"{module}.{name}" for name in outside)
+    # Detect duplicate native identities before applying any line filter.
+    for key in excluded:
+        del mutants[key]
     if not mutants:
         raise InventoryError("Mutation plan found no mutants for the changed functions")
     shard_count = resolve_shard_count(shards, len(mutants))

@@ -516,3 +516,93 @@ def test_plan_should_ignore_non_python_file_source_paths(tmp_path):
     )
     (tmp_path / "README.md").write_text("def calc(): pass\n")
     assert inventory._source_paths(tmp_path) == [tmp_path / "README.md"]
+
+
+@pytest.mark.parametrize("depth", ["medium", "high"])
+@pytest.mark.parametrize("change", ["return", "deletion", "import", "mixed"])
+def test_changed_lines_preserve_measured_function_scope(
+    tmp_path, monkeypatch, depth, change
+):
+    repo, _, _ = _git_repo(tmp_path)
+    core = repo / "src/pkg/core.py"
+    source = (
+        "import math\n"
+        "def calc(a):\n"
+        "    a += 1\n"
+        "    return (\n"
+        "        a * 2\n"
+        "        + 4\n"
+        "    )\n"
+        "def helper(a): return a + 1\n"
+    )
+    before = source
+    if change in {"return", "mixed"}:
+        before = before.replace("a * 2", "a * 3")
+    if change in {"deletion", "mixed"}:
+        before = before.replace("    a +=", "    a -= 10\n    a +=")
+    if change == "import":
+        before = before.replace("math", "os")
+    core.write_text(before)
+    git(repo, "commit", "-qam", "initial")
+    base = git(repo, "rev-parse", "HEAD")
+    core.write_text(source)
+    git(repo, "commit", "-qam", "edit")
+    head = git(repo, "rev-parse", "HEAD")
+    calc = source[source.index("def calc") : source.index("def helper")]
+    variants = {
+        f"x_calc__mutmut_{i}": calc.replace("calc", f"x_calc__mutmut_{i}").replace(
+            old, new
+        )
+        for i, (old, new) in enumerate(
+            [
+                ("+= 1", "+= 2"),
+                ("* 2", "* 3"),
+                ("+ 4", "- 4"),
+                ("(\n        a * 2\n        + 4\n    )", "None"),
+            ],
+            1,
+        )
+    }
+    variants["x_helper__mutmut_1"] = "def x_helper__mutmut_1(a): return a - 1\n"
+    generate = Mock(
+        return_value=SimpleNamespace(
+            mutant_names=list(variants), code="".join(variants.values())
+        )
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "mutmut.mutation.file_mutation",
+        SimpleNamespace(mutate_file_contents=generate),
+    )
+    monkeypatch.setenv("MUTATION_CHANGED_LINES_ONLY", "true")
+    plan = inventory.plan(repo, base, head, ".", 0, depth)
+    mutation_campaign.validate_plan(plan, repo, base, head, ".", 1)
+    if change == "import":
+        generate.assert_not_called()
+        assert not plan["mutants"]
+        return
+    selected = (2, 4) if change == "return" else (1, 2, 3, 4)
+    assert set(plan["mutants"]) == {f"pkg.core.x_calc__mutmut_{i}" for i in selected}
+    monkeypatch.delenv("MUTATION_CHANGED_LINES_ONLY")
+    full = inventory.plan(repo, base, head, ".", 0, depth)
+    assert len(full["mutants"]) == (5 if depth == "high" else 4)
+    for key, entry in plan["mutants"].items():
+        assert entry == full["mutants"][key]
+
+
+def test_python_line_selection_preserves_ambiguous_methods_and_unlocated_changes():
+    select = importlib.import_module("mutation_python_lines").excluded_variants
+    source = (
+        "class Café:\n    async def cost(self):\n        x = 1\n        return x + 2\n"
+    )
+    first, second = "xǁCaféǁcost__mutmut_1", "xǁCaféǁcost__mutmut_2"
+    method = source[source.index("async") :].rstrip()
+    variants = {
+        first: method.replace("cost", first).replace("= 1", "= 0"),
+        second: method.replace("cost", second).replace("+ 2", "- 2"),
+    }
+    assert select(source, variants, list(variants), {4}, set()) == {first}
+    assert not select(source, variants, list(variants), {2}, set())
+    assert not select(source * 2, variants, list(variants), {4}, set())
+    variants[first] = method.replace("cost", first)
+    assert not select(source, variants, list(variants), {4}, set())
