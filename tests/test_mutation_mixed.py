@@ -82,6 +82,7 @@ def test_both_runners_and_proofs_are_required(tmp_path, go, directory):
         MUTATION_HEAD_SHA=head,
         MUTATION_WORKING_DIRECTORY=directory,
         MUTATION_POLICY_LABELS="",
+        MUTATION_CHANGED_LINES_ONLY="true" if go else "false",
         MUTATION_DEPTH="medium",
         MUTATION_VENV="",
     )

@@ -145,3 +145,12 @@ def test_execution_and_verification_read_same_repository_owned_mode(filename, co
         == "${{ vars.MUTATION_EXECUTION_MODE || 'automatic' }}"
         for s in steps
     )
+
+
+@pytest.mark.parametrize("label", ["complexity:low", "complexity:high"])
+def test_changed_lines_keeps_production_required(monkeypatch, tmp_path, label):
+    monkeypatch.setenv("MUTATION_CHANGED_LINES_ONLY", "true")
+    result = classify(monkeypatch, tmp_path, "automatic", [label])
+    assert result["required"] == "true"
+    assert "python-production-change" in result["labels"]
+    assert result["depth"] == ("high" if label.endswith("high") else "medium")

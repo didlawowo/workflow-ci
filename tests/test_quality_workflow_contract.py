@@ -853,5 +853,8 @@ def test_informative_mutation_never_holds_nor_hides_the_other_checks(mutation, q
     env = {"PATH": os.environ["PATH"], "GITHUB_OUTPUT": os.devnull, "SCOPE_REQUESTED": "false", "SCOPE_RESULT": "skipped",
            "INDEPENDENT_ENABLED": independent, "QUALITY_RESULT": quality, "MUTATION_BLOCKING": "false",
            "MUTATION_RESULT": mutation, "MUTATION_REQUIRED": "", "MUTATION_REPORT_FILE": "", "MUTATION_REPORT_PRESENT": "false"}
+    env.update(PROJECT_TYPE="python", QUALITY_STATUS="true", SECURITY_ISSUES="0",
+               PROJECT_ERRORS="0", DOCS_ONLY="false", TEST_STATUS="success", SONAR_REQUIRED="false",
+               SCANS_RESULT="success", SCAN_ISSUES="0", SCAN_ERRORS="0")
     script = jobs["trusted-gate"]["steps"][0]["run"]
     assert (subprocess.run(["bash", "-c", script], env=env).returncode == 0) is passes

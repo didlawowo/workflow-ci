@@ -186,6 +186,7 @@ jobs:
           POLICY_REPOSITORY: ${{ github.repository }}
           POLICY_TOKEN: ${{ github.token }}
           POLICY_EVENT_PATH: ${{ github.event_path }}
+          MUTATION_CHANGED_LINES_ONLY: ${{ vars.MUTATION_CHANGED_LINES_ONLY || 'false' }}
           MUTATION_EXECUTION_MODE: ${{ vars.MUTATION_EXECUTION_MODE || 'automatic' }}
         run: uv run --no-project --python 3.12 python .workflow-ci/.github/scripts/mutation_policy.py classify
 
@@ -529,6 +530,7 @@ jobs:
           WEB_REQUIRED: ${{ steps.budget.outputs.web-required }}
           MUTATION_TIME_BUDGET: ${{ steps.budget.outputs.time-budget }}
           MUTATION_POLICY_LABELS: ${{ steps.policy.outputs.labels }}
+          MUTATION_CHANGED_LINES_ONLY: ${{ vars.MUTATION_CHANGED_LINES_ONLY || 'false' }}
           MUTATION_DEPTH: ${{ steps.policy.outputs.depth }}
           MUTATION_VENV: ${{ steps.mutation-python.outputs.venv }}
           MUTATION_BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -572,6 +574,7 @@ jobs:
             VIRTUAL_ENV="$MUTATION_VENV" \
             CI=true \
             MUTATION_POLICY_LABELS="$MUTATION_POLICY_LABELS" \
+            MUTATION_CHANGED_LINES_ONLY="$MUTATION_CHANGED_LINES_ONLY" \
             MUTATION_DEPTH="$MUTATION_DEPTH" \
             MUTATION_BASE_SHA="$MUTATION_BASE_SHA" \
             MUTATION_HEAD_SHA="$MUTATION_HEAD_SHA" \
@@ -764,6 +767,7 @@ jobs:
           POLICY_REPOSITORY: ${{ github.repository }}
           POLICY_TOKEN: ${{ github.token }}
           POLICY_EVENT_PATH: ${{ github.event_path }}
+          MUTATION_CHANGED_LINES_ONLY: ${{ vars.MUTATION_CHANGED_LINES_ONLY || 'false' }}
           MUTATION_EXECUTION_MODE: ${{ vars.MUTATION_EXECUTION_MODE || 'automatic' }}
         run: uv run --no-project --python 3.12 python .workflow-ci/.github/scripts/mutation_policy.py classify
 
