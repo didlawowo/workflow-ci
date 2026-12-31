@@ -4,6 +4,13 @@ All notable changes to this project are documented here.
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 and follows the [Conventional Commits](https://www.conventionalcommits.org) spec.
 
+## [1.33.0] - 2026-12-31
+
+### Features
+
+- *(quality)* Découpage optionnel de la suite Python en morceaux parallèles (#340)
+
+
 ## [1.32.0] - 2026-12-31
 
 ### Features
