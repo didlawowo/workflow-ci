@@ -34,19 +34,33 @@ outputs:
 runs:
   using: "composite"
   steps:
-    - name: Setup Python environment
-      uses: $/.github/actions/setup-python-env
+    - name: Install uv without syncing the pull request
+      uses: $/.github/actions/setup-uv
       with:
-        python-version: ${{ inputs.python-version }}
-        install-dev: "true"
-        working-directory: ${{ inputs.working-directory }}
+        working-directory: ${{ github.action_path }}
 
     - name: Compute the ruff autofix patch
       id: autofix
       shell: bash
       env:
+        PHASE: compute
+        PYTHON_VERSION: ${{ inputs.python-version }}
         MODE: ${{ inputs.mode }}
-        TOKEN: ${{ inputs.token }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        ACTION_PATH: ${{ github.action_path }}
+        WORKING_DIRECTORY: ${{ inputs.working-directory }}
+      run: bash "$ACTION_PATH/autofix.sh"
+
+    - name: Publish the computed patch
+      if: steps.autofix.outputs.changed == 'true'
+      shell: bash
+      env:
+        PHASE: publish
+        PUSH_URL: ""
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        MODE: ${{ inputs.mode }}
+        TOKEN: ${{ inputs.mode == 'commit' && inputs.token || '' }}
         DEFAULT_TOKEN: ${{ github.token }}
         COMMENT: ${{ inputs.comment }}
         PR_NUMBER: ${{ github.event.pull_request.number }}

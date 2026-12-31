@@ -22,7 +22,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from mutation_evidence import project, requires_web  # noqa: E402
 from mutation_shard_budget import (  # noqa: E402
+    MAXIMUM_TIMEOUT_MINUTES,
     MINIMUM_TIMEOUT_MINUTES,
     shard_timeout_minutes,
 )
@@ -68,9 +70,7 @@ def node_scope_lines(
             total += _file_lines(repo, head, path)
             continue
         diff = _git(repo, "diff", "--unified=0", f"{base}...{head}", "--", path)
-        hunks = [
-            int(count) if count else 1 for _, count in _HUNK.findall(diff)
-        ]
+        hunks = [int(count) if count else 1 for _, count in _HUNK.findall(diff)]
         mutated = sum(count for count in hunks if count > 0)
         # Pure deletions make the runner mutate the whole file.
         total += mutated if mutated else _file_lines(repo, head, path)
@@ -86,12 +86,26 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", required=True)
     parser.add_argument("--repo", default=".")
+    parser.add_argument("--trusted", type=Path)
     parser.add_argument("--base", default="")
     parser.add_argument("--head", default="")
     parser.add_argument("--directory", default=".")
     parser.add_argument("--depth", default="medium")
     args = parser.parse_args(argv)
-    if args.source != NODE_SOURCE:
+    mixed = (
+        args.trusted
+        and args.source in {"workflow-ci-go", "consumer-base"}
+        and requires_web(
+            project(Path(args.repo), args.directory),
+            project(args.trusted, args.directory),
+            args.base,
+            args.head,
+        )
+    )
+    if mixed:
+        args.directory = (Path(args.directory) / "web").as_posix()
+        print("web-required=true")
+    if not mixed and args.source != NODE_SOURCE:
         print(f"time-budget={MINIMUM_TIMEOUT_MINUTES}")
         print("scope-lines=")
         return 0
@@ -103,7 +117,10 @@ def main(argv: list[str] | None = None) -> int:
         lines = node_scope_lines(
             Path(args.repo), args.base, args.head, args.directory, args.depth
         )
+        # A mixed run shares one deadline with the existing Go step.
         minutes = run_budget_minutes(lines, pace, setup)
+        if mixed:
+            minutes = min(MAXIMUM_TIMEOUT_MINUTES, minutes + MINIMUM_TIMEOUT_MINUTES)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f"::error::Invalid mutation time budget inputs: {error}", file=sys.stderr)
         return 1

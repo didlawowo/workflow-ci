@@ -7,11 +7,19 @@ import io
 import json
 from pathlib import Path
 
+from mutation_contract import read_json
 from mutation_evidence import pack, project
 
 
-def capture(root: Path, base: str, head: str) -> dict:
+def capture(root: Path, base: str, head: str, *, web: bool = False) -> dict:
     root = root.resolve(strict=True)
+    if web:
+        quality = project(root, ".quality")
+        go = read_json(quality / "gremlins.json", quality)
+        if not (quality / "stryker.json").is_file():
+            raise ValueError("Changed web sources require Stryker evidence")
+        go["web"] = read_json(quality / "stryker.json", quality)
+        return go
     for relative in (
         "mutants/mutmut-cicd-stats.json",
         ".quality/mutation-no-targets.json",
@@ -27,13 +35,17 @@ def capture(root: Path, base: str, head: str) -> dict:
                 if (root / ".quality").exists()
                 else root / ".quality"
             )
-            return pack(
+            captured = pack(
                 path,
                 quality / "mutmut-results.txt",
                 quality / "mutation-v2-review.json",
                 base,
                 head,
             )
+            # Only the dual capture above may attach a second engine report.
+            if "web" in captured:
+                raise ValueError("Unexpected embedded Stryker evidence")
+            return captured
     raise ValueError("Mandatory mutation run produced no supported mutation evidence")
 
 
@@ -64,6 +76,7 @@ if __name__ == "__main__":
         "mode", nargs="?", default="capture", choices=("capture", "decode")
     )
     parser.add_argument("--root", type=Path)
+    parser.add_argument("--web", action="store_true")
     parser.add_argument("--base")
     parser.add_argument("--head")
     parser.add_argument("--input", type=Path)
@@ -77,7 +90,10 @@ if __name__ == "__main__":
         if not args.root or not args.base or not args.head:
             parser.error("capture requires root/base/head")
         raw = (
-            json.dumps(capture(args.root, args.base, args.head), sort_keys=True) + "\n"
+            json.dumps(
+                capture(args.root, args.base, args.head, web=args.web), sort_keys=True
+            )
+            + "\n"
         )
         if len(raw.encode()) > 20_000_000:
             raise ValueError("Oversized captured mutation evidence")

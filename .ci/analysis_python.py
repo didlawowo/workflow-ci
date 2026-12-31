@@ -20,7 +20,7 @@ from pathlib import Path
 import sys
 
 DEFAULT = "3.12"
-SUPPORTED = ("3.12", "3.13", "3.14")
+SUPPORTED = ("3.12", "3.13", "3.14", "3.15")
 
 
 def analysis_python(project: Path) -> str:

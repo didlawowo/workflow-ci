@@ -191,3 +191,58 @@ def test_policy_integrity_checkouts_preserve_trusted_tree_with_orphans_on_both_s
         assert (trusted / "keep").read_text() == "protected implementation"
     assert (workspace / ".policy-base/app.py").read_text() == "value = 2\n"
     assert (workspace / ".policy-candidate/app.py").read_text() == "value = 3\n"
+
+
+@pytest.mark.parametrize(
+    "failure,interruptions,expected",
+    [
+        ("RPC failed; curl 92 HTTP/2 stream", 1, [0, 15, 0]),
+        ("fetch-pack: unexpected disconnect", 2, [0, 15, 0, 60, 0]),
+        ("fatal: early EOF", 3, [0, 15, 0, 60, 0]),
+        ("RPC failed; HTTP 403 curl 22", 1, [0]),
+        ("fatal: Authentication failed", 1, [0]),
+        ("fatal: not our ref", 1, [0]),
+    ],
+)
+def test_retry_only_interrupted_fetch(tmp_path, failure, interruptions, expected):
+    _, base, head = source(tmp_path)
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    log = tmp_path / "events"
+    log.touch()
+    for name, body in {
+        "sleep": 'echo "$1" >> "$EVENTS"',
+        "git": """
+if [[ " $* " == *" fetch "* ]]; then
+    echo 0 >> "$EVENTS"
+    if (( $(grep -c '^0$' "$EVENTS") <= INTERRUPTIONS )); then
+        echo "$FAILURE $CHECKOUT_TOKEN" >&2
+        exit 128
+    fi
+fi
+exec "$REAL_GIT" "$@"
+""",
+    }.items():
+        tool = tools / name
+        tool.write_text("#!/usr/bin/env bash\n" + body)
+        tool.chmod(0o700)
+    result = checkout(
+        tmp_path,
+        head,
+        PATH=f"{tools}:{os.environ['PATH']}",
+        REAL_GIT=subprocess.check_output(["which", "git"], text=True).strip(),
+        EVENTS=str(log),
+        FAILURE=failure,
+        INTERRUPTIONS=str(interruptions),
+        CHECKOUT_BASE_REF=base,
+    )
+    assert list(map(int, log.read_text().splitlines())) == expected
+    assert "secret-test-token" not in result.stderr + result.stdout
+    if expected.count(0) > interruptions:
+        assert result.returncode == 0
+        assert git(tmp_path / "workspace", "rev-parse", "HEAD") == head
+    else:
+        assert result.returncode == 128
+        assert not (tmp_path / "workspace/.git").exists()
+        if interruptions == 3:
+            assert "checkout-source: fetch interrupted" in result.stdout

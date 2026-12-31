@@ -630,7 +630,9 @@ def aggregate_gate(report: dict[str, Any]) -> dict[str, Any]:
             missing.append("mutation-execution-cancelled")
         elif mutation["execution_status"] == "failure":
             failures.append("mutation-execution")
-        elif mutation["execution_status"] != "success":
+        # "informative": the consumer opted out of the blocking campaign, whose
+        # verdict stays in its own job and is never presented as a success here.
+        elif mutation["execution_status"] not in {"success", "informative"}:
             missing.append("mutation-execution")
         if mutation.get("policy_status") not in {"true", "false"}:
             missing.append("mutation-policy")

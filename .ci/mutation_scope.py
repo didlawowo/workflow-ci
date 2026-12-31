@@ -78,7 +78,9 @@ def _is_in_source_path(relative: str, source_paths: tuple[str, ...]) -> bool:
     return False
 
 
-def _changed_lines(repo: Path, base: str, head: str) -> dict[str, set[int]]:
+def _changed_lines(
+    repo: Path, base: str, head: str, *, deletions: dict[str, set[int]] | None = None
+) -> dict[str, set[int]]:
     completed = subprocess.run(
         [
             "git",
@@ -125,7 +127,10 @@ def _changed_lines(repo: Path, base: str, head: str) -> dict[str, set[int]]:
             # A deletion-only hunk has no lines on the head side. Anchor both
             # adjacent surviving lines so a deletion inside an existing
             # function cannot be misclassified as "no mutation targets".
-            changed[current_path].update({max(start - 1, 1), max(start, 1)})
+            anchors = {max(start - 1, 1), max(start, 1)}
+            changed[current_path].update(anchors)
+            if deletions is not None:
+                deletions.setdefault(current_path, set()).update(anchors)
 
     return changed
 
@@ -419,6 +424,8 @@ def mutation_targets(
     *,
     depth: str = "medium",
     source_root: Path | None = None,
+    line_changes: dict[str, set[int]] | None = None,
+    deletions: dict[str, set[int]] | None = None,
 ) -> tuple[str, ...]:
     """Return mutmut target globs for the exact trusted PR scope.
 
@@ -430,7 +437,10 @@ def mutation_targets(
         raise ValueError(f"unsupported mutation depth: {depth}")
 
     source_paths = mutation_source_paths(source_root or repo)
-    changed = _changed_lines(repo, base, head)
+    changed = _changed_lines(repo, base, head, deletions=deletions)
+    if line_changes is not None:
+        # Share the trusted diff with the planner without taking scope as input.
+        line_changes.update(changed)
     targets: set[str] = set()
 
     for relative, lines in changed.items():

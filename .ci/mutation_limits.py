@@ -34,6 +34,8 @@ PLUGINS = Path(__file__).resolve().parent / "pytest_plugins"
 # Numeric libraries start one thread per core of the node, each with its own
 # stack and buffers, which a data limit counts.
 THREAD_VARIABLES = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS")
+# Set by mutation_campaign_run.py only, when the campaign has a test database.
+DATABASE_PORT = "MUTATION_DATABASE_PORT"
 
 
 def _cgroup_cpu_quota(root: Path) -> float | None:
@@ -83,19 +85,26 @@ def limit_memory(limit: int = MEMORY_LIMIT_BYTES) -> None:
 
 
 def bounded_environment(environ: dict[str, str]) -> dict[str, str]:
-    """Environment of the Mutmut run: memory verdict plugin, bounded threads."""
-    if not (PLUGINS / "mutation_memory_guard.py").is_file():
-        raise RuntimeError(
-            "Central mutation engine is incomplete: pytest_plugins/"
-            "mutation_memory_guard.py is missing next to mutation_limits.py"
-        )
+    """Environment of the Mutmut run: verdict plugins, bounded threads."""
+    plugins = ["mutation_memory_guard"]
+    if environ.get(DATABASE_PORT):
+        plugins.append("mutation_database")
+    for plugin in plugins:
+        if not (PLUGINS / f"{plugin}.py").is_file():
+            raise RuntimeError(
+                "Central mutation engine is incomplete: pytest_plugins/"
+                f"{plugin}.py is missing next to mutation_limits.py"
+            )
     result = dict(environ)
     result["PYTHONPATH"] = os.pathsep.join(
         part for part in (str(PLUGINS), environ.get("PYTHONPATH")) if part
     )
     result["PYTEST_ADDOPTS"] = " ".join(
         part
-        for part in (environ.get("PYTEST_ADDOPTS"), "-p mutation_memory_guard")
+        for part in (
+            environ.get("PYTEST_ADDOPTS"),
+            *(f"-p {plugin}" for plugin in plugins),
+        )
         if part
     )
     for name in THREAD_VARIABLES:
@@ -107,7 +116,10 @@ def bounded_command(command: list[str]) -> list[str]:
     """Insert the children bound into a `mutmut run [mutants...]` command."""
     if command[:2] != ["mutmut", "run"] or "--max-children" in command:
         raise ValueError("Expected a plain `mutmut run [mutants...]` command")
-    return [*command[:2], "--max-children", str(max_children()), *command[2:]]
+    # Mutants sharing one database would fail each other's tests, and a mutant
+    # failed by its neighbour counts as killed: with a database, one at a time.
+    children = 1 if os.environ.get(DATABASE_PORT) else max_children()
+    return [*command[:2], "--max-children", str(children), *command[2:]]
 
 
 # Messages of a test process stopped by its memory limit. Go and Node report

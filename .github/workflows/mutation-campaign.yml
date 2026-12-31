@@ -14,6 +14,11 @@ on:
         description: "Number of bounded workers: 0 sizes the campaign automatically for Python plans, 1 to 16 fixed"
         required: true
         type: number
+      blocking:
+        description: "false reports an incomplete campaign or surviving mutants as warnings instead of failing"
+        required: false
+        type: boolean
+        default: true
     outputs:
       required:
         value: ${{ jobs.plan.outputs.required }}
@@ -73,6 +78,7 @@ jobs:
           POLICY_REPOSITORY: ${{ github.repository }}
           POLICY_TOKEN: ${{ github.token }}
           POLICY_EVENT_PATH: ${{ github.event_path }}
+          MUTATION_CHANGED_LINES_ONLY: ${{ vars.MUTATION_CHANGED_LINES_ONLY || 'false' }}
           MUTATION_EXECUTION_MODE: ${{ vars.MUTATION_EXECUTION_MODE || 'automatic' }}
         run: uv run --no-project --python 3.12 python .workflow-ci/.github/scripts/mutation_policy.py classify
       - name: Generate expected mutant inventory from protected planner
@@ -81,6 +87,7 @@ jobs:
         env:
           MUTATION_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           MUTATION_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MUTATION_CHANGED_LINES_ONLY: ${{ vars.MUTATION_CHANGED_LINES_ONLY || 'false' }}
           MUTATION_DEPTH: ${{ steps.policy.outputs.depth }}
           DIRECTORY: ${{ inputs.working-directory }}
           SHARDS: ${{ inputs.shards }}
@@ -139,6 +146,30 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    # Disposable test database, only when the consumer repository sets the
+    # variable: with an empty image, no service starts.
+    services:
+      postgres:
+        image: ${{ vars.MUTATION_POSTGRES_IMAGE }}
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_HOST_AUTH_METHOD: trust
+          # In memory: every session rebuilds its databases, and on a busy disk
+          # flushing them takes longer than the tests.
+          PGDATA: /var/lib/test-database
+        ports:
+          - 5432/tcp
+        # The image has no init: its server is process 1 and adopts orphans. A
+        # health probe killed by its timeout leaves one, and the server takes its
+        # exit code 2 for a crash of its own and restarts, losing every session.
+        options: >-
+          --init
+          --tmpfs /var/lib/test-database:size=1g
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
     steps:
       - uses: $/.github/actions/mutation-campaign-checkout
         with:
@@ -164,13 +195,18 @@ jobs:
           name: mutation-plan-${{ github.run_id }}
           path: ${{ runner.temp }}/campaign-plan
       - name: Run exact partition using protected runner
+        # Informative campaign: verify reports the missing fragment as a warning.
+        continue-on-error: ${{ !inputs.blocking }}
         env:
           MUTATION_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           MUTATION_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MUTATION_CHANGED_LINES_ONLY: ${{ vars.MUTATION_CHANGED_LINES_ONLY || 'false' }}
           MUTATION_DEPTH: ${{ needs.plan.outputs.depth }}
           DIRECTORY: ${{ inputs.working-directory }}
           SHARDS: ${{ needs.plan.outputs.shard-count }}
           INDEX: ${{ matrix.index }}
+          MUTATION_POSTGRES_IMAGE: ${{ vars.MUTATION_POSTGRES_IMAGE }}
+          MUTATION_DATABASE_PORT: ${{ job.services.postgres.ports['5432'] }}
         run: |
           set -euo pipefail
           uv run --no-project --python 3.12 python .workflow-ci/.ci/mutation_campaign_run.py shard \
@@ -178,6 +214,7 @@ jobs:
             --plan "$RUNNER_TEMP/campaign-plan/validated-plan.json" \
             --output "$RUNNER_TEMP/fragment.json" --shards "$SHARDS" --index "$INDEX"
       - name: Publish required partition evidence
+        continue-on-error: ${{ !inputs.blocking }}
         uses: actions/upload-artifact@v6
         with:
           name: mutation-fragment-${{ github.run_id }}-${{ matrix.index }}
@@ -197,6 +234,8 @@ jobs:
       report-b64: ${{ steps.output.outputs.report-b64 }}
     steps:
       - name: Require successful policy and complete execution
+        id: execution
+        continue-on-error: ${{ !inputs.blocking }}
         env:
           PLAN: ${{ needs.plan.result }}
           REQUIRED: ${{ needs.plan.outputs.required }}
@@ -231,22 +270,27 @@ jobs:
           enable-cache: false
           prune-cache: false
       - uses: actions/download-artifact@v7
+        continue-on-error: ${{ !inputs.blocking }}
         if: needs.plan.outputs.required == 'true'
         with:
           name: mutation-plan-${{ github.run_id }}
           path: ${{ runner.temp }}/campaign-plan
       - uses: actions/download-artifact@v7
+        continue-on-error: ${{ !inputs.blocking }}
         if: needs.plan.outputs.required == 'true'
         with:
           pattern: mutation-fragment-${{ github.run_id }}-*
           path: ${{ runner.temp }}/campaign-fragments
       - name: Verify complete campaign independently
+        id: verdict
+        continue-on-error: ${{ !inputs.blocking }}
         if: needs.plan.outputs.required == 'true'
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           DIRECTORY: ${{ inputs.working-directory }}
           SHARDS: ${{ needs.plan.outputs.shard-count }}
+          MUTATION_CHANGED_LINES_ONLY: ${{ vars.MUTATION_CHANGED_LINES_ONLY || 'false' }}
           DEPTH: ${{ needs.plan.outputs.depth }}
         run: |
           set -euo pipefail
@@ -258,6 +302,7 @@ jobs:
             --base "$BASE_SHA" --head "$HEAD_SHA" --directory "$DIRECTORY" \
             --shards "$SHARDS" --depth "$DEPTH" --output "$RUNNER_TEMP/scoped-mutation.json"
       - name: Expose complete trusted campaign verdict
+        continue-on-error: ${{ !inputs.blocking }}
         id: output
         if: needs.plan.outputs.required == 'true'
         run: |
@@ -267,3 +312,15 @@ jobs:
           test "$(wc -c < "$REPORT")" -lt 500000
           echo 'report-file=scoped-mutation.json' >> "$GITHUB_OUTPUT"
           echo "report-b64=$(base64 -w0 "$REPORT")" >> "$GITHUB_OUTPUT"
+      - name: Report informative verdict
+        if: always() && !inputs.blocking
+        env:
+          EXECUTION: ${{ steps.execution.outcome }}
+          VERDICT: ${{ steps.verdict.outcome }}
+        run: |
+          set -euo pipefail
+          if [[ "$EXECUTION" != success || "$VERDICT" == failure ]]; then
+            echo "::warning::Informative mutation campaign did not pass (execution=$EXECUTION, verdict=$VERDICT). It does not block this pull request."
+          else
+            echo "Informative mutation campaign: PASS"
+          fi

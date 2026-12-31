@@ -29,8 +29,9 @@ permissions:
 steps:
   - uses: actions/checkout@v6
     with:
+      persist-credentials: false
       ref: ${{ github.event.pull_request.head.sha }}
-  - uses: didlawowo/workflow-ci/.github/actions/ruff-autofix@v1.0.0
+  - uses: didlawowo/workflow-ci/.github/actions/ruff-autofix@RELEASE_TAG
     with:
       mode: patch
 ```
@@ -69,12 +70,13 @@ the loop stops and a human decides. A patch after an autofix commit is never rep
 
 ## Version
 
-The action uses the project's `ruff` when `uv run --no-sync ruff` resolves it, and
-otherwise `uvx --from ruff==0.16.8`, the same fallback as `python-quality-security`.
-Keeping the same version avoids a patch that the lint job would still reject. `--no-sync`
-prevents `uv` from updating a tracked lockfile while the patch is computed.
+Use a dedicated job with no preceding project commands or job-level credentials.
+Only the publication step receives the bot token in commit mode. The computation
+uses isolated uvx with binary wheels only, ignoring project package sources.
+It reads a numeric Ruff version from uv.lock on Python 3.11+ and falls back to
+0.16.8 otherwise. A different lint version can produce a different patch.
 
-If neither command can run `ruff --version`, the action fails with an explicit error: an
+If the command fails to run `ruff --version`, the action fails with an explicit error: an
 unavailable tool is never reported as "no fix". After the fixes, the diff is also checked:
 any file outside `*.py`, `*.pyi` and `*.ipynb` aborts the run and restores the tree, so a
 lockfile or generated file can never enter the patch.

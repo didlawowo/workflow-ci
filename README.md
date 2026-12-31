@@ -317,6 +317,35 @@ an immutable published tag, never `main`.
 
 For how the mutation campaign is split into shards, why it lasts as long as it does and which settings change it, see [docs/mutation-shards.md](docs/mutation-shards.md).
 
+### Changed-line mutation scope
+
+Set the Actions repository variable `MUTATION_CHANGED_LINES_ONLY=true` to
+limit the central Python campaign and Node runner on pull requests. The default
+is off. With automatic execution, a low complexity label no longer exempts a
+supported production change. Explicit on-demand execution remains on demand.
+Depth still classifies risk. Verdicts and survivor proof requirements still apply.
+
+- Python campaigns (automatic shards or more than one shard) compare the
+  generated variant with the candidate function at either depth. A deletion,
+  ambiguous location or no locally attributable variant retains the function.
+  An empty automatic plan still needs independent verification.
+- Node uses changed ranges even at high depth. A deletion with no new line
+  keeps the file because the diff alone cannot identify its enclosing function.
+- Go keeps the existing Gremlins diff filter. Single-worker legacy Python
+  entrypoints, custom planners and scheduled campaigns retain their own scope.
+
+### Mixed Go and Node projects
+
+When mutation testing is required for a Go project containing `web/package.json`,
+a production JavaScript or TypeScript change under `web/` also runs the central
+Stryker runner. Keep a supported lockfile and a working test command in that
+directory. The configured Go runner must publish `.quality/gremlins.json` at
+the checkout root, including its no-target decision for a web-only change.
+The central Node runner writes `.quality/stryker.json` at the same root.
+Verification checks both reports against the pull request and publishes the
+combined counts and per-engine results. Missing or failing evidence from
+either engine blocks the check.
+
 ### Repository-specific mutation requests
 
 `MUTATION_EXECUTION_MODE` is an Actions repository variable, read by both

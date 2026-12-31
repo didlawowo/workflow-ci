@@ -23,6 +23,11 @@ on:
         required: false
         type: number
         default: 0
+      blocking:
+        description: "false turns the verdict of the complete Python campaign into warnings; other modes keep their own job result"
+        required: false
+        type: boolean
+        default: true
       repo-type:
         description: "Repository family used to route automatic mode (python routes to the campaign)"
         required: false
@@ -63,6 +68,7 @@ jobs:
       runner: ${{ inputs.trusted-runner || vars.RUNNER || format('arc-runner-{0}', github.event.repository.name) }}
       working-directory: ${{ inputs.working-directory || '.' }}
       shards: ${{ inputs.mutation-shards }}
+      blocking: ${{ inputs.blocking }}
     permissions:
       contents: read
       issues: read
@@ -180,6 +186,7 @@ jobs:
           POLICY_REPOSITORY: ${{ github.repository }}
           POLICY_TOKEN: ${{ github.token }}
           POLICY_EVENT_PATH: ${{ github.event_path }}
+          MUTATION_CHANGED_LINES_ONLY: ${{ vars.MUTATION_CHANGED_LINES_ONLY || 'false' }}
           MUTATION_EXECUTION_MODE: ${{ vars.MUTATION_EXECUTION_MODE || 'automatic' }}
         run: uv run --no-project --python 3.12 python .workflow-ci/.github/scripts/mutation_policy.py classify
 
@@ -407,7 +414,7 @@ jobs:
         run: |
           set -euo pipefail
           BUDGET="$(uv run --no-project --python 3.12 python .workflow-ci/.ci/mutation_run_budget.py \
-            --source "$SOURCE" --repo pr --base "$BASE_SHA" --head "$HEAD_SHA" \
+            --source "$SOURCE" --repo pr --trusted .policy --base "$BASE_SHA" --head "$HEAD_SHA" \
             --directory "${PROJECT_DIRECTORY:-.}" --depth "${DEPTH:-medium}")"
           echo "$BUDGET" >> "$GITHUB_OUTPUT"
           echo "Mutation time budget: $(tr '\n' ' ' <<<"$BUDGET")"
@@ -469,7 +476,7 @@ jobs:
           cache: false
 
       - name: Setup Node for central Stryker runner
-        if: steps.policy.outputs.required == 'true' && steps.runner.outputs.source == 'workflow-ci-node'
+        if: steps.policy.outputs.required == 'true' && (steps.runner.outputs.source == 'workflow-ci-node' || steps.budget.outputs.web-required == 'true')
         uses: actions/setup-node@v6
         with:
           node-version: "22"
@@ -492,7 +499,7 @@ jobs:
             if [[ -f "$PROJECT_VERSION_FILE" ]]; then
               IFS= read -r REQUESTED_VERSION < "$PROJECT_VERSION_FILE" || true
               case "$REQUESTED_VERSION" in
-                3.12|3.13|3.14) PYTHON_VERSION="$REQUESTED_VERSION" ;;
+                3.12|3.13|3.14|3.15) PYTHON_VERSION="$REQUESTED_VERSION" ;;
                 *)
                   echo "::error::Unsupported consumer .python-version for mutation: $REQUESTED_VERSION"
                   exit 1
@@ -520,8 +527,10 @@ jobs:
         shell: bash
         working-directory: pr
         env:
+          WEB_REQUIRED: ${{ steps.budget.outputs.web-required }}
           MUTATION_TIME_BUDGET: ${{ steps.budget.outputs.time-budget }}
           MUTATION_POLICY_LABELS: ${{ steps.policy.outputs.labels }}
+          MUTATION_CHANGED_LINES_ONLY: ${{ vars.MUTATION_CHANGED_LINES_ONLY || 'false' }}
           MUTATION_DEPTH: ${{ steps.policy.outputs.depth }}
           MUTATION_VENV: ${{ steps.mutation-python.outputs.venv }}
           MUTATION_BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -549,6 +558,10 @@ jobs:
           # No forge token, persistent HOME or shared dependency cache is
           # exposed to PR code; only fresh runner-local scratch namespaces are passed.
           # The scope-derived budget stops the run with an explicit duration error.
+          command=(bash "${{ steps.runner.outputs.path }}")
+          if [[ "$WEB_REQUIRED" == true ]]; then
+            command=(bash "$GITHUB_WORKSPACE/.workflow-ci/.ci/mutation-mixed.sh" "${command[@]}")
+          fi
           set +e
           python3 "$GITHUB_WORKSPACE/.workflow-ci/.ci/mutation_deadline.py" \
             --minutes "$MUTATION_TIME_BUDGET" -- \
@@ -561,12 +574,13 @@ jobs:
             VIRTUAL_ENV="$MUTATION_VENV" \
             CI=true \
             MUTATION_POLICY_LABELS="$MUTATION_POLICY_LABELS" \
+            MUTATION_CHANGED_LINES_ONLY="$MUTATION_CHANGED_LINES_ONLY" \
             MUTATION_DEPTH="$MUTATION_DEPTH" \
             MUTATION_BASE_SHA="$MUTATION_BASE_SHA" \
             MUTATION_HEAD_SHA="$MUTATION_HEAD_SHA" \
             MUTATION_WORKING_DIRECTORY="$MUTATION_WORKING_DIRECTORY" \
             python3 "$GITHUB_WORKSPACE/.workflow-ci/.ci/mutation_environment.py" -- \
-            bash "${{ steps.runner.outputs.path }}"
+            "${command[@]}"
           status=$?
           set -e
           if [[ "$status" -eq 124 ]]; then
@@ -601,6 +615,7 @@ jobs:
         if: always() && steps.policy.outputs.required == 'true'
         shell: bash
         env:
+          WEB_REQUIRED: ${{ steps.budget.outputs.web-required }}
           SOURCE: ${{ steps.runner.outputs.source }}
           PROJECT_DIRECTORY: ${{ steps.runner.outputs.working-directory }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -611,7 +626,11 @@ jobs:
           if [[ "$SOURCE" == workflow-ci-python ]]; then
             ROOT="pr/${PROJECT_DIRECTORY:-.}"
           fi
-          uv run --no-project --python 3.12 python .workflow-ci/.ci/mutation_capture.py \
+          capture_args=()
+          if [[ "$WEB_REQUIRED" == true ]]; then
+            capture_args+=(--web)
+          fi
+          uv run --no-project --python 3.12 python .workflow-ci/.ci/mutation_capture.py "${capture_args[@]}" \
             --root "$ROOT" --base "$BASE_SHA" --head "$HEAD_SHA" \
             --output "${RUNNER_TEMP}/mutation-captured.json"
           echo "path=${RUNNER_TEMP}/mutation-captured.json" >> "$GITHUB_OUTPUT"
@@ -748,6 +767,7 @@ jobs:
           POLICY_REPOSITORY: ${{ github.repository }}
           POLICY_TOKEN: ${{ github.token }}
           POLICY_EVENT_PATH: ${{ github.event_path }}
+          MUTATION_CHANGED_LINES_ONLY: ${{ vars.MUTATION_CHANGED_LINES_ONLY || 'false' }}
           MUTATION_EXECUTION_MODE: ${{ vars.MUTATION_EXECUTION_MODE || 'automatic' }}
         run: uv run --no-project --python 3.12 python .workflow-ci/.github/scripts/mutation_policy.py classify
 

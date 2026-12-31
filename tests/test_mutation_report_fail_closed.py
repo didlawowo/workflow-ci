@@ -381,6 +381,8 @@ def test_gate_decision_table_checks_all_required_sections_and_failure_precedence
         ("mutation", {"execution_status": "cancelled"}, [], ["mutation-execution-cancelled"]),
         ("mutation", {"execution_status": "failure"}, ["mutation-execution"], []),
         ("mutation", {"execution_status": "unknown"}, [], ["mutation-execution"]),
+        ("mutation", {"execution_status": "skipped"}, [], ["mutation-execution"]),
+        ("mutation", {"execution_status": "informative"}, [], []),
         ("mutation", {"policy_status": "unknown"}, [], ["mutation-policy"]),
         ("mutation", {"policy_status": "false"}, [], []),
         ("mutation", {"no_targets": True, "survived": 1}, [], []),

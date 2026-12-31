@@ -44,9 +44,9 @@ def make_repo(tmp_path):
 def make_stub_bin(tmp_path):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
-    uv = bin_dir / "uv"
+    uv = bin_dir / "uvx"
     uv.write_text(
-        '#!/usr/bin/env bash\nset -e\n[ "$1" = run ] && shift\n[ "$1" = --no-sync ] && shift\nexec "$@"\n'
+        '#!/usr/bin/env bash\nset -e\n[ -z "${TOKEN:-}${DEFAULT_TOKEN:-}" ] || exit 2\nwhile [ "$1" != ruff ]; do shift; done\nexec "$@"\n'
     )
     ruff = bin_dir / "ruff"
     ruff.write_text(
@@ -105,9 +105,26 @@ def run_action(tmp_path, repo, bin_dir, **overrides):
         "GITHUB_STEP_SUMMARY": str(summary),
         **overrides,
     }
+    compute = {
+        key: value
+        for key, value in env.items()
+        if key not in {"TOKEN", "DEFAULT_TOKEN"}
+    }
     result = subprocess.run(
-        ["bash", str(SCRIPT)], env=env, capture_output=True, text=True, check=False
+        ["bash", str(SCRIPT)],
+        env=dict(compute, PHASE="compute"),
+        capture_output=True,
+        text=True,
+        check=False,
     )
+    if result.returncode == 0 and "changed=true" in output.read_text():
+        result = subprocess.run(
+            ["bash", str(SCRIPT)],
+            env=dict(env, PHASE="publish"),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
     return result, output.read_text(), summary.read_text() if summary.exists() else ""
 
 
@@ -121,6 +138,9 @@ def test_action_is_composite_opt_in_and_runs_the_script():
     step = next(s for s in data["runs"]["steps"] if s.get("id") == "autofix")
     assert step["run"] == 'bash "$ACTION_PATH/autofix.sh"'
     assert "PR_HEAD_SHA" in step["env"]
+    assert "token" not in str(step).lower()
+    assert "setup-python-env" not in ACTION.read_text()
+    assert data["runs"]["steps"][-1]["env"]["PHASE"] == "publish"
     templates = list((ROOT / "templates").rglob("*.yml"))
     assert all("ruff-autofix" not in path.read_text() for path in templates)
 
@@ -184,6 +204,8 @@ def test_commit_mode_guards(tmp_path):
     cases = [
         ({"TOKEN": ""}, "bot/app token"),
         ({"TOKEN": "default-token"}, "bot/app token"),
+        ({"TOKEN": "x", "DEFAULT_BRANCH": "main"}, "default branch"),
+        ({"TOKEN": "x", "PR_HEAD_SHA": ""}, "head SHA"),
         ({"TOKEN": "x", "HEAD_REPO": "fork/repo"}, "fork"),
     ]
     for overrides, expected in cases:
