@@ -414,7 +414,7 @@ def mutation_requested(event: dict) -> bool:
 def classify(event: dict) -> int:
     """Expose whether mutation is required and the requested execution depth.
 
-    - explicit complexity:low skips mutation unless the change auto-promotes high;
+    - complexity:low cannot skip production changes in changed-lines mode;
     - explicit complexity:medium requires targeted mutation;
     - explicit complexity:high requires deep mutation;
     - no complexity label defaults to medium for supported production code;
@@ -434,7 +434,11 @@ def classify(event: dict) -> int:
             event,
             lambda number: _api_request("GET", f"issues/{number}") or {},
         )
-        if explicit in {("complexity:medium",), ("complexity:high",)}:
+        lines_only = os.environ.get("MUTATION_CHANGED_LINES_ONLY") == "true"
+        if lines_only and explicit in {("complexity:medium",), ("complexity:high",)}:
+            # The separate Node job relies on language reasons even with labels.
+            reasons = (*explicit, *production_change_reasons(event))
+        elif explicit in {("complexity:medium",), ("complexity:high",)}:
             reasons = explicit
         else:
             production = production_change_reasons(event)
@@ -447,7 +451,7 @@ def classify(event: dict) -> int:
                 reasons = ("complexity:high", "changed-files-unverified")
             elif automatic:
                 reasons = ("complexity:high", *automatic, *production)
-            elif explicit == ("complexity:low",):
+            elif explicit == ("complexity:low",) and not lines_only:
                 reasons = ()
             elif production:
                 reasons = ("complexity:medium(default)", *production)

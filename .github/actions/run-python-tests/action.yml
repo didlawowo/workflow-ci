@@ -2,6 +2,10 @@ name: "Run Python Tests"
 description: "Execute Python tests with coverage reporting"
 
 inputs:
+  result-artifact-name:
+    description: "Artifact name for this test execution"
+    default: "python-test-results"
+    required: false
   python-version:
     description: "Python version"
     required: false
@@ -324,7 +328,7 @@ runs:
       continue-on-error: true
       if: always()
       with:
-        name: python-test-results
+        name: ${{ inputs.result-artifact-name }}
         path: |
           ${{ inputs.working-directory }}/coverage-reports/
           ${{ inputs.working-directory }}/htmlcov/

@@ -64,18 +64,19 @@ runs:
         CHECKER: ${{ github.action_path }}/check_test_shards.py
       run: |
         set -euo pipefail
+        if [ "$SHARDS_RESULT" != "success" ]; then
+          echo "::error::Python test shards did not all succeed ($SHARDS_RESULT)."
+          exit 1
+        fi
         shards="$RUNNER_TEMP/python-test-shards"
         ls -l "$shards"
-        python3 "$CHECKER" "$SHARD_COUNT" "$shards"/manifest-*.json
-        for i in $(seq 1 "$SHARD_COUNT"); do
-          test -s "$shards/coverage-data-$i"
-          test -s "$shards/pytest-report-$i.xml"
-        done
+        # Use the same pytest-cov environment as run-python-tests.
+        runner=(uv run --no-sync --with pytest --with pytest-cov)
+        "${runner[@]}" python "$CHECKER" "$SHARD_COUNT" "$shards"
         mkdir -p "$(dirname "$COVERAGE_REPORT")"
-        uv run --no-sync coverage combine --keep "$shards"/coverage-data-*
-        uv run --no-sync coverage xml -o "$COVERAGE_REPORT"
-        uv run --no-sync coverage report | tail -3
-        uv run --no-sync python - "$COVERAGE_REPORT" "$THRESHOLD" "$GITHUB_OUTPUT" "$shards"/pytest-report-*.xml <<'PY'
+        "${runner[@]}" coverage xml -o "$COVERAGE_REPORT"
+        "${runner[@]}" python - "$COVERAGE_REPORT" "$THRESHOLD" "$GITHUB_OUTPUT" "$shards"/pytest-report-*.xml <<'PY'
+        import math
         import sys
         import xml.etree.ElementTree as ET
 
@@ -95,12 +96,10 @@ runs:
         with open(output, "a", encoding="utf-8") as handle:
             handle.write(f"percentage={percentage:.1f}\ncount={total}\nfailed={failed}\nskipped={skipped}\n")
             handle.write(f"passed={'true' if failed == 0 else 'false'}\n")
+        if total <= 0 or not 0 <= percentage <= 100 or not math.isfinite(float(threshold)):
+            raise SystemExit("Invalid test or coverage evidence")
         if failed:
             raise SystemExit(f"Python test evidence reports failure (failed={failed}).")
         if percentage < float(threshold):
             raise SystemExit(f"Coverage {percentage:.1f}% is below threshold {float(threshold):.1f}%")
         PY
-        if [ "$SHARDS_RESULT" != "success" ]; then
-          echo "::error::Python test shards did not all succeed ($SHARDS_RESULT)."
-          exit 1
-        fi

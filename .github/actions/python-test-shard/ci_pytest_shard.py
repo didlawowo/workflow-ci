@@ -39,6 +39,7 @@ def _file_of(item: pytest.Item) -> str:
     return item.nodeid.split("::", 1)[0]
 
 
+@pytest.hookimpl(trylast=True)
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     value = os.environ.get("CI_TEST_SHARD", "")
     if not value:
@@ -51,6 +52,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     if dropped:
         config.hook.pytest_deselected(items=dropped)
     items[:] = kept
+    config._ci_empty_partition = bool(all_files) and not selected
 
     manifest = os.environ.get("CI_TEST_SHARD_MANIFEST", "")
     # Under xdist every worker collects the same suite: only one writes.
@@ -58,6 +60,8 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         Path(manifest).write_text(
             json.dumps(
                 {
+                    "root": str(Path.cwd().resolve()),
+                    "nodeids": sorted(item.nodeid for item in kept + dropped),
                     "shard": index,
                     "count": count,
                     "all": all_files,
@@ -68,3 +72,11 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
             ),
             encoding="utf-8",
         )
+
+
+def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
+    # Only an intentionally empty partition of a nonempty collection can pass.
+    if exitstatus == pytest.ExitCode.NO_TESTS_COLLECTED and getattr(
+        session.config, "_ci_empty_partition", False
+    ):
+        session.exitstatus = pytest.ExitCode.OK

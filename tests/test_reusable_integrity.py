@@ -3,6 +3,8 @@
 import re
 from pathlib import Path
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -30,7 +32,14 @@ def test_central_mutation_helpers_cannot_be_removed_as_consumer_legacy():
 
 def test_execution_and_publisher_use_gitlink_safe_checkout():
     workflow = (ROOT / ".github/workflows/quality-evidence.yml").read_text()
-    assert workflow.count("uses: $/.github/actions/checkout-source") == 4
+    jobs = yaml.safe_load(workflow)["jobs"]
+    for name in ("change-scope", "independent-verification", "python-test-shards", "python-scans", "publish-evidence"):
+        checkouts = [
+            step for step in jobs[name]["steps"]
+            if step.get("uses") == "$/.github/actions/checkout-source"
+        ]
+        assert len(checkouts) == 1, name
+        assert checkouts[0]["with"]["persist-credentials"] is False
     assert "uses: actions/checkout@" not in workflow
     assert "golangci-lint-version: ${{ inputs.golangci-lint-version }}" in workflow
     assert 'upload-sarif: "false"' in workflow

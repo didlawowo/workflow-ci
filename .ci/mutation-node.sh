@@ -66,10 +66,11 @@ for repo_file in "${CHANGED[@]}"; do
   if [[ "$WORKDIR" == "." ]]; then
     project_file="$repo_file"
   fi
-  if [[ "$DEPTH" == "high" ]]; then
+  if [[ "$DEPTH" == "high" ]] && [[ "${MUTATION_CHANGED_LINES_ONLY:-false}" != true ]]; then
     mutate_entries+=("$project_file")
     continue
   fi
+  ranges=()
   found=false
   while IFS= read -r hunk; do
     [[ -n "$hunk" ]] || continue
@@ -78,8 +79,12 @@ for repo_file in "${CHANGED[@]}"; do
     [[ "$count" != "$hunk" ]] || count=1
     [[ -n "$count" ]] || count=1
     if (( count > 0 )); then
-      mutate_entries+=("$project_file:$start-$((start + count - 1))")
+      ranges+=("$project_file:$start-$((start + count - 1))")
       found=true
+    elif [[ "${MUTATION_CHANGED_LINES_ONLY:-false}" == true ]]; then
+      # A deletion has no candidate range. Never discard it in a mixed diff.
+      found=false
+      break
     fi
   done < <(
     git diff --unified=0 "$BASE_SHA...$HEAD_SHA" -- "$repo_file" |
@@ -87,6 +92,8 @@ for repo_file in "${CHANGED[@]}"; do
   )
   if [[ "$found" == false ]]; then
     mutate_entries+=("$project_file")
+  else
+    mutate_entries+=("${ranges[@]}")
   fi
 done
 
@@ -209,6 +216,7 @@ fi
 
 python3 - "$REPORT" "$ROOT/.quality/stryker.json" "$BASE_SHA" "$HEAD_SHA" "$DEPTH" "$stryker_rc" <<'PY'
 import json
+import os
 import sys
 from collections import Counter
 from pathlib import Path
@@ -228,6 +236,9 @@ other_bad = sum(
     count for status, count in statuses.items()
     if status not in {'Killed', 'Survived', 'Timeout', 'NoCoverage', 'Ignored'}
 )
+mixed = os.environ.get('MUTATION_MIXED_WEB') == 'true'
+if mixed:
+    other_bad += statuses['Ignored']
 total = killed + survived + timeouts + not_covered + other_bad
 
 payload = {
@@ -243,6 +254,8 @@ payload = {
         'total': total,
     },
 }
+if mixed:
+    payload['engine']['ignored'] = statuses['Ignored']
 Path(out_path).write_text(json.dumps(payload, indent=2, sort_keys=True) + '\n', encoding='utf-8')
 
 print(f"Stryker evidence: {payload['stats']}")

@@ -56,6 +56,48 @@ It does not choose an endpoint or add a fallback registry. Scratch is disposable
 An authenticated proxy URL cannot be passed to candidate code; infrastructure
 must provide an endpoint usable by the isolated runner without exposing a secret.
 
+### Optional PostgreSQL for the tests of a campaign
+
+By default a campaign has no service: code that is only tested against a database
+ends as `no_tests` or `survived`, and the gate stays red. A repository can set the
+repository variable `MUTATION_POSTGRES_IMAGE` (for example `postgres:16-alpine`,
+or an image that ships an extension) to give each shard of `mutation-campaign.yml`
+a disposable PostgreSQL 13 or later. Without the variable no service starts and
+nothing changes. A pull request cannot set it.
+
+- The data of the server stays in memory (about 60 MB when empty, 1 GB at most) and disappears with
+  the shard: the speed of the disk of the runner does not count.
+- Tests receive `TEST_DATABASE_URL`, set before the first `conftest.py` is imported:
+  the empty database `ci_test` of that service, with a superuser role created for the
+  session. No other database setting passes the allowlist. Use this address as is: a
+  test that connects as `postgres` escapes the isolation described below.
+- A mutant failed by anything but its own change would count as killed. Every pytest
+  session, hence every mutant, therefore starts on a server put back to its initial
+  state: databases, roles, replication slots and origins, and changed settings of
+  earlier sessions are removed, and `template1` is recreated from `template0` (what
+  an image adds to it, or sets with `ALTER SYSTEM`, is lost). A process that outlived
+  an earlier mutant cannot connect again.
+- No reset covers everything, and Mutmut runs a different part of the tests for each
+  mutant. Once all the mutants of a shard ran, the tests that failed therefore run
+  again without a mutation, in a new process and on a server reset the same way (once
+  for all the mutants with the same tests). If they fail there too, those mutants are
+  `suspicious`, not killed. A test that fails at random can still kill a mutant, as
+  without the service. The tests of a mutant run in the order of the whole suite, and
+  of their file; one that needs the data of a test Mutmut did not select also ends as `suspicious`.
+- For the same reason the mutants of a shard run one at a time, and each imports the
+  project itself (Mutmut `forkserver` isolation without warm-up, whatever the project
+  configures), so that none inherits a connection. Expect longer shards, `timeouts`
+  if the project is slow to import and its tests are short, and raise
+  `MUTATION_SHARD_PACE_SECONDS` if one reaches its timeout.
+- A server that cannot be prepared, or that was interrupted before the tests failed,
+  makes the mutant `suspicious`, which is blocking. So does a test that disconnects
+  every client of the server. The scope, the thresholds and the verification are the
+  same with or without the service.
+- Only the central shard entrypoint provides the address. A repository with its own
+  `.ci/mutation-shard.sh` gets none, and its database tests behave as without service.
+- The runner must be able to start service containers. The single mutation job
+  (`mutation-shards: 1`) and the Forgejo action do not provide this service.
+
 ### Individually reviewed equivalent survivors
 
 A survivor remains `survived` in raw counts and in the published score. Acceptance

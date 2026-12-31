@@ -2,9 +2,11 @@
 
 import importlib
 import os
-from pathlib import Path
 import subprocess
 import sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -162,6 +164,8 @@ def test_inventory_should_plan_and_shard_against_real_mutmut(
         else "def calc(a, b):\n    return a + b\n"
     )
     (repo / "src" / "pkg" / "core.py").write_text(code)
+    untouched = "def untouched(a):\n    return a - 1\n"
+    (repo / "src" / "pkg" / "other.py").write_text(untouched)
     (repo / "tests" / "test_core.py").write_text(
         (
             "from pkg.core import Calc\ncalc = Calc().calc\n\n"
@@ -196,6 +200,9 @@ def test_inventory_should_plan_and_shard_against_real_mutmut(
     fragment = inventory.shard(repo, plan_json, 0)
     assert set(fragment["mutants"]) == keys
     assert fragment["stats"]["total"] == len(keys)
+    if source_paths != "src/pkg/core.py":
+        staged = repo / "mutants" / "src" / "pkg" / "other.py"
+        assert staged.read_text() == untouched, "unchanged files must not be mutated"
     for key, item in fragment["mutants"].items():
         assert item["mutant_sha256"] == plan_json["mutants"][key]["mutant_sha256"]
         assert item["status"] in inventory.COUNTERS
@@ -274,6 +281,34 @@ def test_real_campaign_executes_colocated_tests_without_mutating_them(tmp_path, 
     assert fragment["stats"]["survived"] == 0
 
 
+@pytest.mark.skipif(not HAVE_MUTMUT, reason="mutmut is not provisioned")
+@pytest.mark.parametrize("depth", ["medium", "high"])
+def test_plan_should_reject_two_roots_exposing_the_same_module(tmp_path, depth):
+    repo, _, base = _git_repo(tmp_path)
+    (repo / "pyproject.toml").write_text('[tool.mutmut]\nsource_paths=["pkg","src"]\n')
+    (repo / "pkg").mkdir()
+    (repo / "pkg" / "core.py").write_text("def calc(a, b):\n    return a * b\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "same module name in a second root")
+    with pytest.raises(inventory.InventoryError, match="Duplicate mutant identity"):
+        inventory.plan(repo, base, git(repo, "rev-parse", "HEAD"), ".", 0, depth)
+
+
+@pytest.mark.skipif(not HAVE_MUTMUT, reason="mutmut is not provisioned")
+def test_scoped_launcher_should_match_every_planned_source_literally(tmp_path):
+    scoped = importlib.import_module("mutation_scoped_mutmut")
+    configuration = importlib.import_module("mutmut.configuration")
+    original = configuration._load_config
+    try:
+        scoped.restrict(["src/a[b].py", "src/core.py"])
+        config = configuration._load_config()
+    finally:
+        configuration._load_config = original
+    assert config.should_mutate("src/a[b].py")
+    assert config.should_mutate("src/core.py")
+    assert not config.should_mutate("src/ab.py")
+
+
 def _git_repo(tmp_path):
     repo = tmp_path / "repo"
     (repo / "src" / "pkg").mkdir(parents=True)
@@ -295,6 +330,50 @@ def _git_repo(tmp_path):
     git(repo, "commit", "-qm", "docs")
     head = git(repo, "rev-parse", "HEAD")
     return repo, base, head
+
+
+@pytest.mark.parametrize("depth", ["medium", "high"])
+def test_plan_only_generates_variants_for_target_modules(tmp_path, monkeypatch, depth):
+    repo, _, _ = _git_repo(tmp_path)
+    core = repo / "src/pkg/core.py"
+    core.write_text("def calc(a, b): return a + b\ndef other(a): return a + 1\n")
+    (core.parent / "core_extra.py").write_text("def calc(a, b): return a * b\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "unchanged helper and sibling")
+    base = git(repo, "rev-parse", "HEAD")
+    core.write_text(core.read_text().replace("a + b", "a - b"))
+    git(repo, "commit", "-qam", "change calc")
+    head = git(repo, "rev-parse", "HEAD")
+
+    variants = {
+        "x_calc__mutmut_1": "def x_calc__mutmut_1(a, b): return a + b\n",
+        "x_other__mutmut_1": "def x_other__mutmut_1(a): return a - 1\n",
+    }
+    generate = Mock(
+        return_value=SimpleNamespace(
+            mutant_names=list(variants), code="".join(variants.values())
+        )
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "mutmut.mutation.file_mutation",
+        SimpleNamespace(mutate_file_contents=generate),
+    )
+    plan = inventory.plan(repo, base, head, ".", 0, depth)
+    mutation_campaign.validate_plan(plan, repo, base, head, ".", 1)
+    assert plan["sources"] == {"src/pkg/core.py": inventory.sha256(core.read_bytes())}
+    assert plan["mutants"] == {
+        f"pkg.core.{name}": {
+            "source": "src/pkg/core.py",
+            "mutant_sha256": inventory.digest_function(code, name),
+        }
+        for name, code in variants.items()
+        if depth == "high" or name == "x_calc__mutmut_1"
+    }
+    generate.assert_called_once_with("src/pkg/core.py", core.read_text())
+    generate.side_effect = ValueError("unreadable")
+    with pytest.raises(inventory.InventoryError, match="Cannot plan scoped source"):
+        inventory.plan(repo, base, head, ".", 0, depth)
 
 
 @pytest.mark.skipif(not HAVE_MUTMUT, reason="mutmut is not provisioned")
@@ -321,7 +400,7 @@ def test_plan_should_skip_broken_sources_outside_the_scope(tmp_path):
         "def calc(a, b):\n    return a + b\n\ndef extra(a):\n    return a + 1\n"
     )
     # A syntax error and non-UTF-8 bytes in sources that the PR scope never
-    # targets must be skipped with a warning, not abort the whole campaign.
+    # targets must not be read by the planner.
     git(repo, "add", ".")
     git(repo, "commit", "-qm", "head")
     head = git(repo, "rev-parse", "HEAD")
@@ -380,6 +459,23 @@ def test_variant_proofs_preserve_exact_ast_source(newline):
     assert inventory.extract_variants(code) == expected
 
 
+def test_extract_variants_should_survive_definitions_inside_strings_and_brackets():
+    fake = 'T = """\ndef x_fake__mutmut_1(): pass\n@decorator\nclass Fake: pass\n"""\n'
+    body = 'def x_f__mutmut_1():\n    return """\ndef y(): 1\n"""'
+    code = f"{fake}@wraps(\nx\n)\n{body}\nZ = (\n1)\n{fake}"
+    assert inventory.extract_variants(code) == {"x_f__mutmut_1": body}
+    with pytest.raises(SyntaxError):
+        inventory.extract_variants(fake + "def x_f__mutmut_1(:\n    pass\n")
+
+
+@pytest.mark.parametrize("templates", [0, 1, 2, 4, 40])
+def test_parsed_blocks_should_stay_small_when_mutants_contain_definitions(templates):
+    body = "def t(): pass\n" * templates
+    mutants = [f"def x_f__mutmut_{i}():\n    return '''\n{body}'''\n" for i in range(99)]
+    blocks = inventory._parsed_blocks("".join(mutants).splitlines(keepends=True))
+    assert max(len(tree.body) for _, tree in blocks) <= 2
+
+
 def test_survivor_proofs_extract_each_file_once_and_fail_on_missing_variant(
     tmp_path, monkeypatch
 ):
@@ -420,3 +516,93 @@ def test_plan_should_ignore_non_python_file_source_paths(tmp_path):
     )
     (tmp_path / "README.md").write_text("def calc(): pass\n")
     assert inventory._source_paths(tmp_path) == [tmp_path / "README.md"]
+
+
+@pytest.mark.parametrize("depth", ["medium", "high"])
+@pytest.mark.parametrize("change", ["return", "deletion", "import", "mixed"])
+def test_changed_lines_preserve_measured_function_scope(
+    tmp_path, monkeypatch, depth, change
+):
+    repo, _, _ = _git_repo(tmp_path)
+    core = repo / "src/pkg/core.py"
+    source = (
+        "import math\n"
+        "def calc(a):\n"
+        "    a += 1\n"
+        "    return (\n"
+        "        a * 2\n"
+        "        + 4\n"
+        "    )\n"
+        "def helper(a): return a + 1\n"
+    )
+    before = source
+    if change in {"return", "mixed"}:
+        before = before.replace("a * 2", "a * 3")
+    if change in {"deletion", "mixed"}:
+        before = before.replace("    a +=", "    a -= 10\n    a +=")
+    if change == "import":
+        before = before.replace("math", "os")
+    core.write_text(before)
+    git(repo, "commit", "-qam", "initial")
+    base = git(repo, "rev-parse", "HEAD")
+    core.write_text(source)
+    git(repo, "commit", "-qam", "edit")
+    head = git(repo, "rev-parse", "HEAD")
+    calc = source[source.index("def calc") : source.index("def helper")]
+    variants = {
+        f"x_calc__mutmut_{i}": calc.replace("calc", f"x_calc__mutmut_{i}").replace(
+            old, new
+        )
+        for i, (old, new) in enumerate(
+            [
+                ("+= 1", "+= 2"),
+                ("* 2", "* 3"),
+                ("+ 4", "- 4"),
+                ("(\n        a * 2\n        + 4\n    )", "None"),
+            ],
+            1,
+        )
+    }
+    variants["x_helper__mutmut_1"] = "def x_helper__mutmut_1(a): return a - 1\n"
+    generate = Mock(
+        return_value=SimpleNamespace(
+            mutant_names=list(variants), code="".join(variants.values())
+        )
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "mutmut.mutation.file_mutation",
+        SimpleNamespace(mutate_file_contents=generate),
+    )
+    monkeypatch.setenv("MUTATION_CHANGED_LINES_ONLY", "true")
+    plan = inventory.plan(repo, base, head, ".", 0, depth)
+    mutation_campaign.validate_plan(plan, repo, base, head, ".", 1)
+    if change == "import":
+        generate.assert_not_called()
+        assert not plan["mutants"]
+        return
+    selected = (2, 4) if change == "return" else (1, 2, 3, 4)
+    assert set(plan["mutants"]) == {f"pkg.core.x_calc__mutmut_{i}" for i in selected}
+    monkeypatch.delenv("MUTATION_CHANGED_LINES_ONLY")
+    full = inventory.plan(repo, base, head, ".", 0, depth)
+    assert len(full["mutants"]) == (5 if depth == "high" else 4)
+    for key, entry in plan["mutants"].items():
+        assert entry == full["mutants"][key]
+
+
+def test_python_line_selection_preserves_ambiguous_methods_and_unlocated_changes():
+    select = importlib.import_module("mutation_python_lines").excluded_variants
+    source = (
+        "class Café:\n    async def cost(self):\n        x = 1\n        return x + 2\n"
+    )
+    first, second = "xǁCaféǁcost__mutmut_1", "xǁCaféǁcost__mutmut_2"
+    method = source[source.index("async") :].rstrip()
+    variants = {
+        first: method.replace("cost", first).replace("= 1", "= 0"),
+        second: method.replace("cost", second).replace("+ 2", "- 2"),
+    }
+    assert select(source, variants, list(variants), {4}, set()) == {first}
+    assert not select(source, variants, list(variants), {2}, set())
+    assert not select(source * 2, variants, list(variants), {4}, set())
+    variants[first] = method.replace("cost", first)
+    assert not select(source, variants, list(variants), {4}, set())

@@ -4,6 +4,85 @@ All notable changes to this project are documented here.
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 and follows the [Conventional Commits](https://www.conventionalcommits.org) spec.
 
+## [1.31.0] - 2026-12-30
+
+### Bug Fixes
+
+- *(quality)* Isoler les scans Python et la décision des tests (#361)
+
+- *(mutation)* Contrôler Go et le front web des projets mixtes (#360)
+
+- *(checkout)* Limiter les reprises aux interruptions réseau (#359)
+
+
+### Features
+
+- *(quality)* Allow an informative mutation campaign (#354)
+
+- *(mutation)* Cibler les lignes modifiées sur option du dépôt (#358)
+
+
+### Performance
+
+- *(mutation)* Éviter la génération des variantes hors périmètre (#357)
+
+
+## [1.30.1] - 2026-12-29
+
+### Bug Fixes
+
+- *(mutation)* Protéger le PostgreSQL de test des sondes de santé orphelines (#356)
+
+
+## [1.30.0] - 2026-12-28
+
+### Features
+
+- *(mutation)* Proposer un PostgreSQL de test facultatif aux campagnes (#353)
+
+
+## [1.29.2] - 2026-12-28
+
+### Bug Fixes
+
+- *(mutation)* N'instrumenter que les fichiers visés par chaque lot (#352)
+
+
+## [1.29.1] - 2026-12-28
+
+### Bug Fixes
+
+- *(mutation)* Analyser le fichier de mutants par blocs pour tenir en mémoire (#350)
+
+
+## [1.29.0] - 2026-12-10
+
+### Features
+
+- *(mutation)* Accepter les projets en Python 3.15 (#347)
+
+
+## [1.28.1] - 2026-12-09
+
+### Bug Fixes
+
+- *(mutation)* Campagnes depth=high refusées « Missing, duplicate or extra equivalence proof » (#344)
+
+
+## [1.28.0] - 2026-12-07
+
+### Features
+
+- *(docker-build-push)* Persistent native BuildKit for non-push CI builds (#342)
+
+
+## [1.27.0] - 2026-12-06
+
+### Features
+
+- *(docker-build-push)* Zstd pour le cache registre et les images poussées (#341)
+
+
 ## [1.26.0] - 2026-11-27
 
 ### Bug Fixes

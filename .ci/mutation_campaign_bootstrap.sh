@@ -25,9 +25,9 @@ if [[ -z "${VIRTUAL_ENV:-}" ]]; then
   if [[ -f .python-version ]]; then
     IFS= read -r REQUESTED_VERSION < .python-version || true
     case "$REQUESTED_VERSION" in
-      3.12|3.13|3.14) PYTHON_VERSION="$REQUESTED_VERSION" ;;
+      3.12|3.13|3.14|3.15) PYTHON_VERSION="$REQUESTED_VERSION" ;;
       *)
-        bootstrap_error "unsupported consumer .python-version; expected 3.12, 3.13 or 3.14."
+        bootstrap_error "unsupported consumer .python-version; expected 3.12, 3.13, 3.14 or 3.15."
         exit 1
         ;;
     esac

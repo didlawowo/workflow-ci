@@ -18,16 +18,24 @@ import os
 import re
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
-from mutation_evidence import COUNTERS, digest_function
-from mutation_limits import bounded_command, bounded_environment, limit_memory
 from mutation_campaign import partition, plan_digest
+from mutation_evidence import COUNTERS, digest_function
+from mutation_limits import (
+    DATABASE_PORT,
+    bounded_command,
+    bounded_environment,
+    limit_memory,
+)
+from mutation_python_lines import excluded_variants
 from mutation_scope import _module_name, mutation_targets
 
 MUTANTS_PER_SHARD = max(1, int(os.environ.get("MUTATION_MUTANTS_PER_SHARD", "1200")))
 MAX_SHARDS = 16
 VARIANT_MARKER = "__mutmut_"
+TOP_LEVEL_DEFINITION = re.compile(r"(?:async\s+def|def|class)\b|@")
 
 
 class InventoryError(ValueError):
@@ -51,33 +59,57 @@ def variant_name(key: str) -> str:
     return name
 
 
+def _parsed_blocks(lines: list[str]) -> Iterator[tuple[int, ast.Module]]:
+    """Parse a module one group of top-level definitions at a time.
+
+    A syntax tree takes about a hundred times the size of its source, and a
+    staged file holds a full copy of a function per mutant: parsing it whole can
+    exceed the memory of the runner. A cut inside a string, a bracket or after a
+    decorator leaves a block that does not parse; the block is then extended.
+    """
+    cuts = [n for n, line in enumerate(lines) if n and TOP_LEVEL_DEFINITION.match(line)]
+    bounds = [0, *cuts, len(lines)]
+    first = 0
+    while first < len(bounds) - 1:
+        step = 1
+        while True:
+            last = min(first + step, len(bounds) - 1)
+            try:
+                tree = ast.parse("".join(lines[bounds[first] : bounds[last]]))
+                break
+            except SyntaxError:
+                if last == len(bounds) - 1:
+                    raise
+                # Slow growth: doubling skips every valid cut of short repeated
+                # patterns. Beyond about 40 cuts per mutant, blocks can still grow.
+                step += max(1, step // 16)
+        yield bounds[first], tree
+        first = last
+
+
 def extract_variants(code: str) -> dict[str, str]:
     """Return function and class-method mutant sources inside a staged file."""
-    tree = ast.parse(code)
-    # AST columns are UTF-8 byte offsets. Split physical lines once, preserving
-    # CRLF and Unicode separators inside strings exactly like get_source_segment.
-    lines = [line.encode("utf-8") for line in io.StringIO(code, newline="")]
+    # Split physical lines once, preserving CRLF and Unicode separators inside
+    # strings exactly like get_source_segment.
+    lines = list(io.StringIO(code, newline=""))
     variants: dict[str, str] = {}
-    for node in ast.walk(tree):
-        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            continue
-        name = node.name
-        if not name.startswith(("x_", "xǁ")) or not re.search(
-            rf"{VARIANT_MARKER}\d+$", name
-        ):
-            continue
-        first, last = node.lineno - 1, node.end_lineno - 1
-        if first == last:
-            segment = lines[first][node.col_offset : node.end_col_offset]
-        else:
-            segment = b"".join(
-                [
-                    lines[first][node.col_offset :],
-                    *lines[first + 1 : last],
-                    lines[last][: node.end_col_offset],
-                ]
-            )
-        variants[name] = segment.decode("utf-8")
+    for offset, tree in _parsed_blocks(lines):
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            name = node.name
+            if not name.startswith(("x_", "xǁ")) or not re.search(
+                rf"{VARIANT_MARKER}\d+$", name
+            ):
+                continue
+            # AST columns are UTF-8 byte offsets.
+            segment = [
+                line.encode("utf-8")
+                for line in lines[offset + node.lineno - 1 : offset + node.end_lineno]
+            ]
+            segment[-1] = segment[-1][: node.end_col_offset]
+            segment[0] = segment[0][node.col_offset :]
+            variants[name] = b"".join(segment).decode("utf-8")
     return variants
 
 
@@ -128,9 +160,20 @@ def plan(
 ) -> dict:
     from mutmut.mutation.file_mutation import mutate_file_contents
 
+    lines_only = os.environ.get("MUTATION_CHANGED_LINES_ONLY") == "true"
+    if lines_only and depth == "high":
+        depth = "medium"
+    changed: dict[str, set[int]] = {}
+    deletions: dict[str, set[int]] = {}
     targets = list(
         mutation_targets(
-            project_root, base, head, depth=depth, source_root=project_root
+            project_root,
+            base,
+            head,
+            depth=depth,
+            source_root=project_root,
+            line_changes=changed if lines_only else None,
+            deletions=deletions if lines_only else None,
         )
     )
     if not targets:
@@ -141,8 +184,15 @@ def plan(
         return _empty_plan(base, head, directory)
     from mutation_scope import matches_function
 
+    # matches_function requires exact module equality. Group by that same
+    # identity before reading sources or asking Mutmut to generate variants.
+    by_module: dict[str, list[str]] = {}
+    for target in targets:
+        by_module.setdefault(target.partition(".*")[0], []).append(target)
+
     sources: dict[str, str] = {}
     mutants: dict[str, dict[str, str]] = {}
+    excluded: set[str] = set()
     seen: set[Path] = set()
     for root in _source_paths(project_root):
         # Mutmut accepts both directories and individual files in
@@ -166,31 +216,24 @@ def plan(
             # package names from native Mutmut IDs. Use the same project-relative
             # module identity as the scope and the engine (including src layouts).
             module = _module_name(relative)
-            in_scope = any(target.partition(".*")[0] == module for target in targets)
+            module_targets = by_module.get(module)
+            if not module_targets:
+                continue
             try:
                 code = source.read_text(encoding="utf-8")
                 mutated = mutate_file_contents(relative, code)
             except Exception as error:
-                # A source outside the PR scope must not abort the campaign,
-                # but a scoped file that cannot be planned is a hard failure
-                # (silently dropping it would hide its mutants).
-                if in_scope:
-                    raise InventoryError(
-                        f"Cannot plan scoped source {relative}: {error}"
-                    ) from error
-                print(
-                    f"WARN: ignoring unprocessable source outside the scope: {relative}",
-                    file=sys.stderr,
-                )
-                continue
+                raise InventoryError(
+                    f"Cannot plan scoped source {relative}: {error}"
+                ) from error
             if not mutated.mutant_names:
                 continue
             staged = mutated.code
             variants: dict[str, str] | None = None
-            file_mutants = 0
+            file_mutants: list[str] = []
             for name in mutated.mutant_names:
                 key = f"{module}.{name}"
-                if not any(matches_function(key, target) for target in targets):
+                if not any(matches_function(key, target) for target in module_targets):
                     continue
                 if variants is None:
                     variants = extract_variants(staged)
@@ -198,13 +241,32 @@ def plan(
                     raise InventoryError(
                         f"Mutmut staging did not expose mutant source: {key}"
                     )
+                if key in mutants:
+                    # Two source roots can expose the same module name. Keeping
+                    # one of them would leave the other changed file untested.
+                    raise InventoryError(
+                        f"Duplicate mutant identity {key}: "
+                        f"{mutants[key]['source']} and {relative}"
+                    )
                 mutants[key] = {
                     "source": relative,
                     "mutant_sha256": digest_function(variants[name], name),
                 }
-                file_mutants += 1
+                file_mutants.append(name)
             if file_mutants:
                 sources[relative] = sha256(source.read_bytes())
+                if lines_only and variants is not None:
+                    outside = excluded_variants(
+                        code,
+                        variants,
+                        file_mutants,
+                        changed.get(relative, set()),
+                        deletions.get(relative, set()),
+                    )
+                    excluded.update(f"{module}.{name}" for name in outside)
+    # Detect duplicate native identities before applying any line filter.
+    for key in excluded:
+        del mutants[key]
     if not mutants:
         raise InventoryError("Mutation plan found no mutants for the changed functions")
     shard_count = resolve_shard_count(shards, len(mutants))
@@ -287,8 +349,18 @@ def shard(project_root: Path, plan_json: dict, index: int) -> dict:
                 "mutants": {},
             },
         }
+    # The plan already lists the changed sources of this partition: staging the
+    # rest of the project costs far more than running the mutants themselves.
+    sources = sorted({plan_json["mutants"][key]["source"] for key in keys})
+    name = (
+        "mutation_database_mutmut.py"
+        if os.environ.get(DATABASE_PORT)
+        else "mutation_scoped_mutmut.py"
+    )
+    launcher = str(Path(__file__).with_name(name))
+    command = bounded_command(["mutmut", "run", *keys])[1:]
     completed = subprocess.run(
-        bounded_command(["mutmut", "run", *keys]),
+        [sys.executable, launcher, *sources, "--", *command],
         cwd=project_root,
         check=False,
         env=bounded_environment(dict(os.environ)),
