@@ -4,6 +4,13 @@ All notable changes to this project are documented here.
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 and follows the [Conventional Commits](https://www.conventionalcommits.org) spec.
 
+## [1.32.0] - 2026-12-31
+
+### Features
+
+- *(python)* Fournir un patch ruff autofix aux agents (#337)
+
+
 ## [1.31.0] - 2026-12-30
 
 ### Bug Fixes
